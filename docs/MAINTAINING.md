@@ -95,6 +95,23 @@ In unfiltered Highlights, reliably linked CI failures update the tested PR, merg
 
 ## Local Git actions
 
+### Follow-only
+
+Repo Pulse moves a checkout only to commits that already exist, upstream or on your own local branch. It never writes commits, rewrites a local branch's history, or discards local work. Judge every new Git action against this rule before building it; a request outside it is a product decision for the owner, not an implementation detail.
+
+| Allowed: follows existing history | Never: authors or destroys |
+| --- | --- |
+| Fetch, which mirrors the remote into remote-tracking refs, even after a force-push. Check and Pull record the previous tip and block Pull on a rewrite; a branch switch asks first and saves a recovery ref | Commit, amend, merge commit, cherry-pick, revert |
+| Fast-forward Pull to the fetched upstream tip, when Git can keep local changes | Rebase or reset |
+| Switch to a watched branch: an existing local branch keeps its own tip, and a missing one is created at the upstream tip and tracks it | Push, or create or delete remote branches |
+| Read anything: status, history, reviews | Stash, restore or clean files, or anything else that touches uncommitted work |
+
+One deletion is carved out: **Remove old local branch** after a PR follow-up deletes only the exact reviewed tip of a local branch, and first saves it under `refs/repo-pulse/archive/`. Recovery refs under `refs/repo-pulse/` are bookkeeping that keeps old tips reachable, not new history.
+
+Separately from the rule, Repo Pulse switches only to branches. A tag or a single commit would leave a detached HEAD, where the checkout bar has no branch or upstream to report and new commits are easy to lose. That is a usability choice, not a follow-only violation, so revisit it on its own merits if the need comes up.
+
+### Safeguards
+
 Branch switches verify the destination ref, its fetch mapping, and the linked Git directory. Tracking-ref updates check the expected old value, and Repo Pulse checks the type of each ref while Git holds its transaction lock. For a confirmed rewrite, Repo Pulse writes and verifies recovery refs under `refs/repo-pulse/upstream-rewrites/` before updating the tracker. Later checks can use those refs to detect the rewrite on other local branches tracking the same upstream, including branches in linked worktrees. Git handles the worktree switch separately.
 
 Pull checks the checkout, upstream and fetched tip before running `git merge --ff-only --no-squash`, then verifies that the checkout is still on the same branch and that HEAD is the fetched tip. A terminal branch change between the final check and Git's merge can still make Git fast-forward the other branch instead. Pull cannot tell which branch moved, so it reports the outcome as unclear rather than as an update.
@@ -103,7 +120,7 @@ Pull checks the checkout, upstream and fetched tip before running `git merge --f
 
 `setHtml` in [src/ui/dom.ts](../src/ui/dom.ts) is the only `innerHTML` sink. It parses `SafeHtml` into a template and merges it into the element with idiomorph, so a node that still matches keeps its focus, caret, text selection and listeners.
 
-State a person changes on the page belongs in `ui`, or in the data the markup renders from, and the markup renders from it: `ui.openMenu` for the toolbar menus and the repository picker's list, `ui.groups` for every `<details data-group>`, `ui.headerMenuOpen` for the phone check menu, and the checkout snapshot's `carry` list for ticked follow-up commits. Do not save and restore focus, selection or open state around a render. If a control that is still on the page loses focus, find the markup that stopped matching.
+State a person changes on the page belongs in `ui`, or in the data the markup renders from, and the markup renders from it: `ui.openMenu` for the toolbar menus and the repository picker's list, `ui.groups` for every `<details data-group>`, `ui.headerMenuOpen` for the phone check menu. Do not save and restore focus, selection or open state around a render. If a control that is still on the page loses focus, find the markup that stopped matching.
 
 - A control names what it does with `action('name')` from [src/ui/actions.ts](../src/ui/actions.ts). Add the name to `ACTIONS` under the event that runs it (click, change or input) and the handler to the controller that owns it; the type check fails until both exist. Do not add another listener convention.
 - A menu or popover registers with the menu manager in [src/ui/menus.ts](../src/ui/menus.ts), which listens on the document once and closes the open menu when the reader acts outside it. Its own keyboard handling stays with it.
