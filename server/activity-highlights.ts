@@ -274,8 +274,7 @@ function projectBranchCi(
   const host = landing ?? push;
   if (host) attach(host, { ...ciLink(entry, false, Boolean(landing)), beforeLanding });
   const bad = status === 'failed' || status === 'partially-succeeded';
-  if (bad && (host || ref === defaultRef || ref?.startsWith('refs/tags/') || !ref))
-    fail(entry, beforeLanding ? undefined : host, !beforeLanding);
+  if (bad && ((host && !beforeLanding) || ref === defaultRef || ref?.startsWith('refs/tags/') || !ref)) fail(entry, host, !beforeLanding);
 }
 
 function projectCi(
