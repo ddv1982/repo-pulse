@@ -193,7 +193,6 @@ const actions: Actions<ActionName> = {
   ...detail.actions,
   ...graph.actions,
   ...repositories.actions,
-  ...checkoutPanel.actions,
   ...createCheckoutActions({
     checkoutPanel,
     getActivityCheckout: detail.activityCheckout,

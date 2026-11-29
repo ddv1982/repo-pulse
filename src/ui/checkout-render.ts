@@ -124,28 +124,15 @@ const reviewMessages = {
 function reviewMarkup(id: string, checkout: CheckoutSnapshot) {
   const { followup, review } = checkout;
   if (!followup) return emptyHtml;
-  const branchButton = (
-    name: 'review' | 'carry' | 'remove',
-    label: string,
-  ) => html`<button class="btn sm" type="button" id="checkout-${name}-${id}"
+  const branchButton = (name: 'review' | 'remove', label: string) => html`<button class="btn sm" type="button" id="checkout-${name}-${id}"
     ${action(`${name}-checkout-branch`)} data-repo-id="${id}">${label}</button>`;
-  const workspace = followup.workspace
-    ? html`<p class="checkout-diagnostic help">Follow-up worktree <code>${followup.workspace}</code></p>`
-    : emptyHtml;
-  if (!review) return html`${workspace}${branchButton('review', 'Review old branch')}`;
-  return html`${workspace}<div class="checkout-diagnostic help" data-checkout-review>
+  if (!review) return branchButton('review', 'Review old branch');
+  return html`<div class="checkout-diagnostic help" data-checkout-review>
     <p><code>${followup.source}</code> · ${reviewMessages[review.kind]}</p>
     ${
-      review.commits?.length && checkout.state === 'current' && !followup.workspace
-        ? html`<fieldset class="checkout-commits">
-      <legend>Commits to carry onto a new branch</legend>
-      ${review.commits.map(
-        commit =>
-          html`<label><input type="checkbox" name="checkout-commit" ${action('choose-carry-commit')} data-repo-id="${id}" value="${commit.id}" ${checkout.carry?.includes(commit.id) ? html`checked` : emptyHtml}>
-        <code>${commit.id.slice(0, 8)}</code> ${commit.subject}</label>`,
-      )}
-      ${branchButton('carry', 'Carry selected commits')}
-    </fieldset>`
+      review.commits?.length
+        ? html`<ul class="checkout-commits">${review.commits.map(commit => html`<li><code>${commit.id.slice(0, 8)}</code> ${commit.subject}</li>`)}</ul>
+    <p>Repo Pulse never writes commits. To keep these, cherry-pick them in Git.</p>`
         : emptyHtml
     }
     ${review.canRemove ? branchButton('remove', 'Remove old local branch…') : emptyHtml}
@@ -181,7 +168,6 @@ function guidanceMarkup(id: string, checkout: CheckoutSnapshot | undefined, grou
       groups,
     ),
     checkout ? reviewMarkup(id, checkout) : emptyHtml,
-    checkout?.nextStep ? html`<p class="help" role="status">${checkout.nextStep}</p>` : emptyHtml,
   ]);
 }
 

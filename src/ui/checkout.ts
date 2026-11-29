@@ -1,6 +1,5 @@
 import { checkAge, renderCheckout } from './checkout-render.ts';
 import { setHtml } from './dom.ts';
-import type { Actions } from './actions.ts';
 import type {
   CheckoutStatus,
   BlockedCheckout,
@@ -13,16 +12,13 @@ import type {
 
 /**
  * One repository's checkout as this page reads it. Every /api/checkouts entry fits: the server adds `followup`
- * when a branch follow-up is open, and the page keeps the `review` and `nextStep` a branch action returned, and the
- * review commits a person ticked (`carry`).
+ * when a branch follow-up is open, and the page keeps the `review` a branch action returned.
  */
 export type CheckoutSnapshot = {
   state: CheckoutStatus['state'];
   canPull?: boolean;
   followup?: FollowupSummary;
   review?: Review | undefined;
-  carry?: string[] | undefined;
-  nextStep?: string | undefined;
 } & Partial<Omit<BlockedCheckout, 'state' | 'canPull'>>;
 /** The answer to a checkout command, narrowed to the operation the command names. */
 export type CheckoutAnswer<O extends CheckoutOperation> = CheckoutUpdateResponse extends infer R
@@ -33,16 +29,15 @@ export type CheckoutAnswer<O extends CheckoutOperation> = CheckoutUpdateResponse
     : never
   : never;
 
-/** The review and next step a branch follow-up action answered with; the other operations answer neither. */
-function branchOutcome(result: CheckoutUpdateResponse) {
+/** The review a branch follow-up action answered with; the other operations answer none. */
+function branchReview(result: CheckoutUpdateResponse) {
   switch (result.operation) {
     case 'switch-update':
     case 'review':
     case 'remove':
-    case 'carry':
-      return { review: result.review, nextStep: result.nextStep };
+      return result.review;
     default:
-      return { review: undefined, nextStep: undefined };
+      return undefined;
   }
 }
 
@@ -84,10 +79,6 @@ export function createCheckoutPanel({
       previous.dirty === checkout.dirty
     ) {
       checkout.review = previous.review;
-      checkout.carry = previous.carry;
-    }
-    if (previous?.nextStep && previous.branch === checkout.branch && previous.head === checkout.head) {
-      checkout.nextStep = previous.nextStep;
     }
     return checkout;
   }
@@ -144,18 +135,6 @@ export function createCheckoutPanel({
       const id = shown();
       if (id) void read(id, fresh);
     },
-    actions: {
-      // Ticked review commits live on the snapshot, so a render after a poll keeps them.
-      'choose-carry-commit'(input) {
-        if (!(input instanceof HTMLInputElement)) return;
-        const checkout = snapshots[input.dataset.repoId ?? ''];
-        if (!checkout?.review) return;
-        const carry = new Set(checkout.carry);
-        if (input.checked) carry.add(input.value);
-        else carry.delete(input.value);
-        checkout.carry = [...carry];
-      },
-    } satisfies Actions<'choose-carry-commit'>,
     get snapshots() {
       return snapshots;
     },
@@ -192,8 +171,7 @@ export function createCheckoutPanel({
       try {
         // The route answers with the operation the command named, so the answer narrows to it.
         const result = (await request('POST /api/repos/:id/checkout', { params: { id }, body: command })) as CheckoutAnswer<C['operation']>;
-        const { review, nextStep } = branchOutcome(result);
-        publish({ ...snapshots, [id]: { ...result.checkout, review: review ?? (nextStep ? snapshots[id]?.review : undefined), nextStep } });
+        publish({ ...snapshots, [id]: { ...result.checkout, review: branchReview(result) } });
         return result;
       } finally {
         generation++;

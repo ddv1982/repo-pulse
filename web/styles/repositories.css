@@ -122,16 +122,6 @@
 .checkout-diagnostic > * + * {
   margin-top: 3px;
 }
-.checkout-commits {
-  min-width: 0;
-  margin-block: var(--space-2);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-}
-.checkout-commits label {
-  display: block;
-  padding-block: var(--space-1);
-}
 .checkout-diagnostic summary {
   cursor: pointer;
 }

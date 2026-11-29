@@ -12,7 +12,6 @@ const ACTIONS = {
     'apply-saved-filter',
     'back-to-graph',
     'back-to-results',
-    'carry-checkout-branch',
     'check-checkout',
     'check-connection',
     'choose-activity-type',
@@ -68,7 +67,7 @@ const ACTIONS = {
     'undo-ack',
     'update-filter',
   ],
-  change: ['choose-carry-commit', 'choose-connection-repo', 'choose-graph-repo', 'scope-repo', 'toggle-automatic-checks', 'toggle-repo'],
+  change: ['choose-connection-repo', 'choose-graph-repo', 'scope-repo', 'toggle-automatic-checks', 'toggle-repo'],
   input: ['search-activity', 'search-checkouts', 'search-graph'],
 } as const;
 
