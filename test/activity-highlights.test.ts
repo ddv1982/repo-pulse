@@ -227,6 +227,23 @@ test('a PR milestone after linked CI keeps its own timestamp', () => {
   store.close();
 });
 
+test('a failure that starts before a recorded merge keeps the existing alert scope and host link', () => {
+  const store = createStore(':memory:', { highlights: true });
+  store.saveRepo(repo);
+  const release = 'refs/heads/release';
+  store.insertEvents([
+    pr('merge', 5, { status: 'completed', mergeCommit: 'landed' }),
+    pr('release-merge', 6, { pullRequestId: 2, status: 'completed', targetRefName: release, mergeCommit: 'released' }),
+    run('1', 7, 1, 'failed', 'landed', { sourceBranch: main, reason: 'individualCI', buildStartedAt: time(4) }),
+    run('2', 8, 1, 'failed', 'released', { sourceBranch: release, reason: 'individualCI', buildStartedAt: time(4) }),
+  ]);
+  const { items } = store.queryActivity();
+  assert.deepEqual(ids(items), ['1', 'release-merge', 'merge']);
+  assert.equal(items[0]?.ciHost, 'merge');
+  assert.equal(items.find(item => item.id === 'merge')?.relatedCi?.[0]?.id, '1');
+  store.close();
+});
+
 test('only a unique tested push hosts branch CI, and unmatched failures stay visible', () => {
   const store = createStore(':memory:', { highlights: true });
   store.saveRepo(repo);
