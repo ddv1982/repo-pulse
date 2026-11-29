@@ -158,6 +158,8 @@ export type HighlightReason =
 
 export type ActivityItem = ActivityEvent & {
   groupKey: string;
+  /** Feed time of the group when linked CI updates it. The change keeps its original event time. */
+  ciUpdateTime?: number;
   events: ActivityEvent[];
   eventIds: string[];
   unseenIds: string[];

@@ -57,6 +57,65 @@ test('the branch tree works with the unread filter and keeps status markers on n
   await expect(hotfix.locator('.kind > svg')).toBeVisible();
 });
 
+test('linked failures reopen a seen merge in Unread without a duplicate CI row', async t => {
+  const { page, runtime } = await setup(t, true, { highlights: true });
+  const { store } = runtime;
+  store.acknowledge(store.queryActivity.unseenIds({}));
+  const ref = 'refs/heads/main';
+  const commit = 'f'.repeat(40);
+  const time = '2026-11-27T12:00:00.000Z';
+  const started = '2026-11-27T11:50:00.000Z';
+  const base = { repoId: 'demo-billing', branch: 'main', time };
+  store.insertEvents([
+    {
+      ...base,
+      id: 'seen-merge-with-ci',
+      kind: 'pr',
+      title: 'PR 531 · Group pipeline results',
+      time: '2026-11-26T12:00:00.000Z',
+      seen: true,
+      data: { pullRequestId: 531, status: 'completed', mergeCommit: commit, targetRefName: ref },
+    },
+    ...['dbt-build', 'adf-deploy'].map((pipeline, index): ActivityEvent => ({
+      ...base,
+      id: `grouped-${pipeline}`,
+      kind: 'build',
+      title: pipeline,
+      data: {
+        buildId: 901 + index,
+        definition: { id: 90 + index, name: pipeline },
+        sourceBranch: ref,
+        sourceVersion: commit,
+        reason: 'individualCI',
+        buildStartedAt: started,
+        status: 'completed',
+        result: index === 0 ? 'failed' : 'succeeded',
+      },
+    })),
+  ]);
+  await page.goto(`${runtime.url}/#activity/unread`);
+  const row = page.locator('li[data-event-id="seen-merge-with-ci"]');
+  await expect(page.locator('li.row')).toHaveCount(1);
+  await expect(row.locator('.row-time')).toHaveAttribute('datetime', time);
+  await expect(row.locator('.row-time')).toHaveAttribute('title', /^CI update/);
+  await expect(row.locator('.row-time')).toHaveText(/^CI /);
+  const failure = row.getByRole('button', { name: 'dbt-build failed' });
+  await expect(failure).toBeVisible();
+  await expect(row.getByRole('button', { name: 'adf-deploy passed' })).toBeVisible();
+  await failure.click();
+  await expect(page).toHaveURL(/#event\/grouped-dbt-build$/);
+  await page.getByRole('link', { name: /Back to Activity/ }).click();
+  await expect(failure).toBeVisible();
+  await capture(page, 'grouped-unread-ci.png');
+  await page.setViewportSize({ width: 360, height: 844 });
+  await expect(failure).toBeVisible();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await capture(page, 'grouped-unread-ci-phone.png');
+  await row.getByRole('button', { name: /^Seen:/ }).click();
+  await expect(row).toHaveCount(0);
+  assert.equal(store.getEvent('grouped-dbt-build')?.seen, true);
+});
+
 test("each row's tree node sits on the first line of its kind label wherever the tree shows", async t => {
   const { page } = await setup(t);
   await expect(page.locator('.with-tree .row').first()).toBeVisible();
@@ -980,7 +1039,7 @@ test('each rare piece of a row has its place', async t => {
   await expect(row('pr-ref-ci').locator('.row-head > .subref .ref-pr')).toBeVisible();
   // Where a listed branch started is a plain note on line 3.
   await expect(row('incremental-branch').locator('.row-line3 > .token.plain.event-origin')).toHaveText(/^Started at /);
-  // A failed run links to the change it tested from its trouble line.
+  // In full history a failed run links to the change it tested from its trouble line.
   const host = row('mixed-dbt').locator('.subject > .ci-trouble > .ci-host');
   await expect(host).toHaveText('View tested change');
   await host.click();

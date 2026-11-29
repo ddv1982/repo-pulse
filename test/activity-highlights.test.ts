@@ -103,7 +103,7 @@ test('CI rolls up exact and known later revisions by pipeline, with attempts rea
     run('6', 8, 1, 'failed', 'new', { sourceBranch: main }),
     run('7', 9, 1, 'failed', 'unknown', { sourceBranch: 'refs/pull/2/merge' }),
   ]);
-  assert.deepEqual(ids(store.queryActivity().items), ['7', '6', '5', '1', 'ready']);
+  assert.deepEqual(ids(store.queryActivity().items), ['7', '6', 'ready', '1']);
   const reviewed = store.queryActivity().items.find(item => item.id === 'ready');
   assert.ok(reviewed?.relatedCi?.some(ci => ci.id === '4' && ci.outcome === 'passing again'));
   assert.equal(store.queryActivity().items.find(item => item.id === '1')?.ciHost, 'ready');
@@ -169,6 +169,72 @@ test('a failing pipeline headlines next to the current pass of another pipeline'
     ],
   );
   assert.equal(merge?.ciSummary?.historyCount, 1);
+  store.close();
+});
+
+test('new linked CI brings a seen merge back as one unread row with both pipeline results', () => {
+  const store = createStore(':memory:', { highlights: true });
+  store.saveRepo(repo);
+  const landing = { sourceBranch: main, reason: 'individualCI' };
+  store.insertEvents([
+    { ...pr('merge', 1, { status: 'completed', mergeCommit: 'landed' }), seen: true },
+    push('later-change', 2, main, 'different'),
+    run('1', 3, 1, 'failed', 'landed', landing),
+    run('2', 4, 2, 'succeeded', 'landed', landing),
+  ]);
+  const unread = store.queryActivity({ view: 'new', limit: 1 });
+  assert.deepEqual(ids(unread.items), ['merge']);
+  assert.equal(unread.total, 2);
+  assert.deepEqual(unread.items[0]?.unseenIds, ['1']);
+  assert.equal(unread.items[0]?.ciUpdateTime, Date.parse(time(3)));
+  assert.deepEqual(
+    unread.items[0]?.ciSummary?.results.map(({ run }) => [run.id, run.outcome]),
+    [
+      ['1', 'failed'],
+      ['2', 'passed'],
+    ],
+  );
+  assert.deepEqual(ids(store.queryActivity({ view: 'new', cursor: unread.nextCursor! }).items), ['later-change']);
+  assert.deepEqual(ids(store.queryActivity({ activityFilter: 'status:failed' }).items), ['1']);
+  assert.equal(unread.newBuildCounts?.failed, 1);
+  assert.equal(unread.newCounts?.pr ?? 0, 0);
+  assert.equal(unread.newCounts?.build, 1);
+  assert.ok(store.queryActivity().filterOptions?.includes('status:failed'));
+  assert.deepEqual(ids(store.queryActivity({ activityFilter: 'build' }).items), ['2', '1']);
+  assert.deepEqual([...store.queryActivity.unseenIds({ through: unread.asOf })].sort(), ['1', 'later-change']);
+  store.acknowledge(['1']);
+  assert.equal(store.getEvent('2')?.seen, false);
+  assert.deepEqual(ids(store.queryActivity({ view: 'new' }).items), ['later-change']);
+  assert.deepEqual(ids(store.queryActivity().items), ['merge', 'later-change']);
+  store.close();
+});
+
+test('only a unique tested push hosts branch CI, and unmatched failures stay visible', () => {
+  const store = createStore(':memory:', { highlights: true });
+  store.saveRepo(repo);
+  const automatic = { sourceBranch: main, reason: 'individualCI' };
+  store.insertEvents([
+    push('direct', 1, main, 'tested'),
+    push('ambiguous-a', 2, main, 'ambiguous'),
+    push('ambiguous-b', 3, main, 'ambiguous'),
+    run('1', 4, 1, 'failed', 'tested', automatic),
+    run('2', 5, 2, 'succeeded', 'tested', automatic),
+    run('3', 6, 1, 'failed', 'tested', { ...automatic, reason: 'schedule' }),
+    run('4', 7, 1, 'failed', 'ambiguous', automatic),
+    run('5', 8, 1, 'failed', 'unmatched', automatic),
+    run('6', 9, 1, 'failed', 'tested', { ...automatic, buildStartedAt: '' }),
+  ]);
+  const page = store.queryActivity();
+  assert.deepEqual(ids(page.items), ['6', '5', '4', '3', 'direct', 'ambiguous-b', 'ambiguous-a']);
+  const direct = page.items.find(item => item.id === 'direct');
+  assert.deepEqual(
+    direct?.ciSummary?.results.map(({ run }) => [run.id, run.outcome]),
+    [
+      ['1', 'failed'],
+      ['2', 'passed'],
+    ],
+  );
+  assert.deepEqual(direct?.unseenIds, ['1', 'direct']);
   store.close();
 });
 
@@ -336,8 +402,9 @@ test('a live draft transition after an import is shown once and a late build sna
   assert.deepEqual(page.items[0]?.unseenIds, ['1', 'older-running']);
   assert.deepEqual(
     store.queryActivity().items.map(item => item.highlight),
-    ['ci-failed', 'review-ready'],
+    ['review-ready'],
   );
+  assert.deepEqual(store.queryActivity().items[0]?.unseenIds.sort(), ['1', 'older-running', 'ready']);
   const unseen = store.queryActivity.unseenIds({ activityFilter: 'status:failed', through: page.asOf });
   store.acknowledge(unseen);
   assert.ok(store.getEventGroup('1').every(event => event.seen));
@@ -357,7 +424,7 @@ test('an unverified failure does not claim recovery or mute a later verified reg
     run('6', 7, 1, 'failed', 'orphan', { sourceBranch: 'refs/pull/2/merge' }),
   ]);
   const page = store.queryActivity();
-  assert.deepEqual(ids(page.items), ['5', '4', '1', 'ready']);
+  assert.deepEqual(ids(page.items), ['5', 'ready', '1']);
   assert.equal(page.items.find(item => item.id === 'ready')?.relatedCi?.find(ci => ci.id === '3')?.outcome, 'passed');
   store.close();
 });
@@ -376,7 +443,7 @@ test('a pass on a known revision does not break deduplication or recovery on a s
     run('7', 8, 1, 'succeeded', 'known'),
   ]);
   const page = store.queryActivity();
-  assert.deepEqual(ids(page.items), ['6', '3', '1', 'ready']);
+  assert.deepEqual(ids(page.items), ['ready', '3', '1']);
   const ci = page.items.find(item => item.id === 'ready')?.relatedCi ?? [];
   assert.equal(ci.find(run => run.id === '5')?.outcome, 'passing again');
   assert.equal(ci.find(run => run.id === '7')?.outcome, 'passing again');
