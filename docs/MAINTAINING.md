@@ -58,6 +58,8 @@ Media queries use three shared breakpoints, documented at the top of `tokens.css
 
 An Activity row has three cells from 1100 px; [src/ui/feed.ts](../src/ui/feed.ts) builds them and `feed.css` lays them out.
 
+In unfiltered Highlights, reliably linked CI failures update the tested PR, merge or direct default-branch push in place. A new failure brings the change into Unread, and its CI update time places it in the feed. The row's CI results still open individual runs. CI filters show the runs directly, and failures without a reliable link keep their own alert.
+
 - **Status:** the kind label, then the CI count `CI · N runs`.
   - The count is a disclosure (`›`) when it has runs to open, and plain text when the trouble line already shows every run.
   - When every current result passes without a note or stale revision and one of them recovered, `✓ again` joins the same line, so the cell stays at two lines.
