@@ -422,14 +422,14 @@ function graphRef(ref: GraphRef, page: GitHistoryPage, target: SwitchTarget) {
   const kind = ref.kind === 'tag' ? html`<span class="sr">Tag </span>` : emptyHtml;
   if (current)
     return html`<span class="graph-ref${tone}" title="${ref.label} · checked out">${ref.label}<span class="sr"> (checked out)</span></span>`;
-  if (!ref.branch || !target)
+  if (!ref.branch || !target || ref.branch === page.branch)
     return html`<span class="graph-ref graph-ref-${ref.kind}${tone}" title="${ref.label}">${kind}${ref.label}</span>`;
   return html`<button type="button" class="graph-ref graph-ref-${ref.kind} graph-ref-switch${tone}" id="graph-ref-${ref.fullName}" title="Switch to ${ref.branch}" aria-label="Switch to ${ref.branch} (${ref.label})" ${action('switch-checkout-branch')} data-repo-id="${target.repoId}" data-branch="${ref.branch}" data-path="${target.path}">${ref.label}</button>`;
 }
 
-/** Branch labels switch only while the graph is settled and the checkout can switch. */
-const switchTarget = (repo: Repository, loading: boolean, checkout: CheckoutSnapshot | undefined): SwitchTarget =>
-  repo.localPath && !loading && canSwitch(checkout) ? { repoId: repo.id, path: repo.localPath } : null;
+/** Branch labels switch only while the loaded refs are current and the checkout can switch. */
+const switchTarget = (repo: Repository, changed: boolean | undefined, checkout: CheckoutSnapshot | undefined): SwitchTarget =>
+  repo.localPath && !changed && canSwitch(checkout) ? { repoId: repo.id, path: repo.localPath } : null;
 
 function historyRows(page: GitHistoryPage, matches: Set<string>, currentMatch: string, target: SwitchTarget) {
   const graph = layoutGitGraph(page.commits);
@@ -481,7 +481,7 @@ export function renderGitGraph(
     ${
       repo?.localPath
         ? html`${graphSearch(page, query, matches, currentMatch)}
-        ${page?.commits.length ? historyRows(page, new Set(matches?.ids), currentMatch, switchTarget(repo, loading, checkout)) : emptyHtml}
+        ${page?.commits.length ? historyRows(page, new Set(matches?.ids), currentMatch, switchTarget(repo, changed, checkout)) : emptyHtml}
         ${loading ? html`<p class="graph-status" role="status">Loading Git history…</p>` : emptyHtml}
         ${error ? html`<p class="graph-status" role="alert">${error}</p>` : emptyHtml}
         ${page?.nextCursor ? html`<div class="foot"><button type="button" id="graph-more" class="btn" ${action('more-graph')} ${loading || error || changed ? html`disabled` : emptyHtml}>Load more commits</button></div>` : emptyHtml}`
