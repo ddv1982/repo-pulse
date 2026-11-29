@@ -202,10 +202,27 @@ export function createCheckoutGit({
       .map(ref => branchName(ref));
   }
 
-  async function history(repo: LinkedRepo, cursor: string | null) {
+  /**
+   * The one remote that matches the watched repository, by the rule a switch to a new local branch applies; null when
+   * none or several match, so the graph offers no switch the server would refuse.
+   */
+  async function watchedRemote(path: string, repo: LinkedRepo) {
+    try {
+      const remotes = (await run(path, ['remote'])).trimEnd().split('\n').filter(Boolean);
+      const targets = await Promise.all(remotes.map(remote => remoteTarget(path, repo, remote, 'refs/heads/HEAD')));
+      const matching = targets.flatMap(({ target }) => (target ? [target.remote] : []));
+      return matching.length === 1 ? (matching[0] ?? null) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** @param branches the watched branch names a graph label may offer a switch to */
+  async function history(repo: LinkedRepo, cursor: string | null, branches: readonly string[] = []) {
     const path = await checkoutPath(repo);
     try {
-      return await readGitHistory(run, path, repo.defaultBranch, cursor);
+      const remote = branches.length ? await watchedRemote(path, repo) : null;
+      return await readGitHistory(run, path, repo.defaultBranch, cursor, { remote, branches: new Set(branches) });
     } catch (error) {
       if (isAppError(error)) throw error;
       throw conflict('Git could not read commit history for this checkout.');

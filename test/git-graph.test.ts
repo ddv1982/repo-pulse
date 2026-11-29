@@ -34,8 +34,14 @@ test('checkout history preserves Git order and all parents across pages', async 
   assert.equal(first.head, head);
   assert.equal(first.upstream, 'origin/main');
   assert.deepEqual(first.commits[0]?.parents, [main, feature]);
-  assert.deepEqual(first.commits[0]?.refs, ['main', 'v1']);
-  assert.deepEqual(seen.find(row => row.id === original)?.refs, ['origin/main']);
+  assert.equal(first.upstreamRef, 'refs/remotes/origin/main');
+  assert.deepEqual(first.commits[0]?.refs, [
+    { label: 'main', fullName: 'refs/heads/main', kind: 'local' },
+    { label: 'v1', fullName: 'refs/tags/v1', kind: 'tag' },
+  ]);
+  assert.deepEqual(seen.find(row => row.id === original)?.refs, [
+    { label: 'origin/main', fullName: 'refs/remotes/origin/main', kind: 'remote' },
+  ]);
   assert.equal(more.nextCursor, null);
   assert.deepEqual(await checkoutGit.historySnapshot(repo), { snapshot: first.snapshot });
   git(local, 'switch', '-c', 'same-tip');
@@ -174,4 +180,52 @@ test('graph enrichment sends a status ID for each commit, not its English label'
       ['queued', 'queued'],
     ],
   );
+});
+
+test('graph labels offer a switch only where the branch switch would accept it', async t => {
+  const { root, local, remote, source, repo, checkoutGit } = (() => {
+    const fixture = checkoutFixture(t);
+    return { ...fixture, root: fixture.remote.replace(/repo\.git$/, '') };
+  })();
+  for (const branch of ['topic', 'unwatched', 'untracked']) git(source, 'push', 'origin', `main:${branch}`);
+  git(local, 'fetch', 'origin');
+  git(local, 'tag', 'topic');
+  git(local, 'branch', '--no-track', 'untracked', 'origin/untracked');
+  const watched = ['main', 'topic', 'untracked'];
+  const hints = async () => {
+    const page = await checkoutGit.history(repo, null, watched);
+    return Object.fromEntries(page.commits.flatMap(commit => commit.refs).map(ref => [ref.fullName, ref.branch ?? null]));
+  };
+  assert.deepEqual(await hints(), {
+    'refs/heads/main': 'main',
+    // A local branch without the watched upstream is refused by the switch, and so is its remote label.
+    'refs/heads/untracked': null,
+    'refs/remotes/origin/main': 'main',
+    'refs/remotes/origin/topic': 'topic',
+    'refs/remotes/origin/unwatched': null,
+    'refs/remotes/origin/untracked': null,
+    'refs/tags/topic': null,
+  });
+  assert.equal(
+    (await checkoutGit.history(repo, null)).commits[0]?.refs.some(ref => ref.branch),
+    false,
+  );
+
+  // A fork's labels are never offered; the watched remote still is.
+  git(root, 'init', '--bare', '--initial-branch=main', 'fork.git');
+  git(local, 'remote', 'add', 'fork', `${root}fork.git`);
+  git(local, 'push', 'fork', 'main:topic');
+  git(local, 'fetch', 'fork');
+  const withFork = await hints();
+  assert.equal(withFork['refs/remotes/fork/topic'], null);
+  assert.equal(withFork['refs/remotes/origin/topic'], 'topic');
+
+  // Two remotes for the watched repository make the switch refuse a new branch, so no label is offered.
+  git(local, 'remote', 'add', 'mirror', remote);
+  assert.deepEqual(Object.values(await hints()).filter(Boolean), []);
+  git(local, 'remote', 'remove', 'mirror');
+
+  // A remote URL with credentials never matches.
+  git(local, 'remote', 'set-url', 'origin', 'https://user:secret@example.test/repo.git');
+  assert.deepEqual(Object.values(await hints()).filter(Boolean), []);
 });

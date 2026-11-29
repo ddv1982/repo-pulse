@@ -18,7 +18,7 @@ export function historyRoutes({ store, historyImporter, checkoutGit, reset }: Ap
     },
     'GET /api/repos/:id/graph': async ({ params: { id }, query }) => {
       const repo = store.getEnabledRepo(id);
-      const page = await checkoutGit.history(repo, query.get('cursor'));
+      const page = await checkoutGit.history(repo, query.get('cursor'), store.listBranches(repo));
       return withCommitActivity(
         page,
         store.commitActivity(

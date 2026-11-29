@@ -230,6 +230,46 @@ test('Git Graph shows a merged branch and exact CI links alongside the Activity 
   await expect(page.getByRole('button', { name: 'Load more commits' })).toHaveCount(0);
 });
 
+test('a branch label on Git Graph switches the checkout after the usual confirmation', async t => {
+  const { source, local, repo, checkoutGit } = checkoutFixture(cleanupStack(t));
+  git(source, 'push', 'origin', 'main:release');
+  git(source, 'push', 'origin', 'main:unwatched');
+  git(local, 'fetch', 'origin');
+  const store = createStore();
+  defer(t, () => store.close());
+  store.saveRepo(repo);
+  store.commitPage({
+    repoId: repo.id,
+    entities: ['main', 'release'].map(name => ({ type: 'ref' as const, id: `refs/heads/${name}`, data: { active: true } })),
+  });
+  const url = await listen(t, testApp({ store, checkoutGit }));
+  const page = await openPage(t, { key: TEST_KEY });
+  await page.goto(`${url}/#graph`);
+  const release = page.getByRole('button', { name: 'Switch to release (origin/release)' });
+  await expect(release).toBeVisible();
+  // The checked-out branch, an unwatched branch and the upstream of the current branch's own label stay plain.
+  await expect(page.locator('.graph-ref', { hasText: /^main \(checked out\)$/ })).toHaveCount(1);
+  await expect(page.locator('button.graph-ref', { hasText: 'origin/unwatched' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Switch to main (origin/main)' })).toBeVisible();
+
+  await release.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('Switch the local checkout from main to release.');
+  await page.keyboard.press('Escape');
+  await expect(release).toBeFocused();
+
+  await release.click();
+  await dialog.getByRole('button', { name: 'Switch branch', exact: true }).click();
+  await expect(page.getByText('Switched to release.')).toBeVisible();
+  await expect(page.locator('.checkout-bar .checkout-state > code').first()).toHaveText('release');
+  assert.equal(git(local, 'branch', '--show-current'), 'release');
+  assert.equal(git(local, 'config', 'branch.release.merge'), 'refs/heads/release');
+  await expect(page.locator('.graph-ref', { hasText: /^release \(checked out\)$/ })).toHaveCount(1);
+  await expect(page.locator('#checkout-state-' + repo.id)).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Switch to main (main)' })).toBeVisible();
+});
+
 test('picking a repository with the pointer leaves no focus ring, while keyboard focus still shows one', async t => {
   const { page } = await setup(t);
   await page.getByRole('link', { name: 'Git Graph', exact: true }).click();
