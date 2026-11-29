@@ -474,17 +474,26 @@ export type GitHistoryActivity = {
 
 export type GitHistorySnapshot = { snapshot: string };
 
+/**
+ * A ref the graph labels a commit with. `branch` names the watched branch a switch from this label would check out; it
+ * is set only when the label belongs to the one remote that matches the watched repository, or is a local branch that
+ * tracks it. The switch itself checks the branch again.
+ */
+export type GraphRef = { label: string; fullName: string; kind: 'local' | 'remote' | 'tag'; branch?: string };
+
 export type GitHistoryPage = GitHistorySnapshot & {
   head: string;
   branch: string | null;
   upstream: string | null;
+  /** The full name of the upstream ref, so a local branch named like a remote one is not mistaken for it. */
+  upstreamRef: string | null;
   shallow: boolean;
   commits: {
     id: string;
     parents: string[];
     author: string;
     subject: string;
-    refs: string[];
+    refs: GraphRef[];
     activity: GitHistoryActivity[];
   }[];
   nextCursor: string | null;

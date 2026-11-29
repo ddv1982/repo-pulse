@@ -12,3 +12,4 @@ The [usage period](BACKLOG.md#usage-period) from the [improvement plan](archive/
 
 ## Friction
 
+- 2026-11-29: Wanted to switch branches straight from a Git Graph branch label, as in VS Code's Git Graph. Added as an owner-approved exception to the usage period: branch labels switch through the existing verified switch; no commit or detached HEAD checkout.

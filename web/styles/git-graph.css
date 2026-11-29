@@ -186,6 +186,20 @@
 .graph-ref-upstream {
   color: var(--muted-foreground);
 }
+.graph-ref-tag {
+  border-style: dashed;
+}
+/* A label that switches the checkout reads as a link: dotted until pointed at, then solid. */
+.graph-ref-switch {
+  background: var(--card);
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+.graph-ref-switch:is(:hover, :focus-visible) {
+  background: color-mix(in oklab, var(--graph-lane) 12%, var(--card));
+  text-decoration-style: solid;
+}
 .graph-link {
   max-width: 100%;
   padding-inline: var(--space-1-5);
