@@ -1,10 +1,10 @@
-import type { GitHistoryActivity, GitHistoryPage, Repository } from '../contract.ts';
+import type { GitHistoryActivity, GitHistoryPage, GraphRef, Repository } from '../contract.ts';
 import { layoutGitGraph } from '../git-graph.ts';
 import { statusLabel, statusTone } from '../activity-text.ts';
 import { foldSearchText, matchesPersonName, parsePeople, parseSearchTerms } from '../search-terms.ts';
 import { splitActivitySearch } from './activity-search.ts';
 import { ciTime, emptyHtml, fullDateTime, html } from './format.ts';
-import { renderCheckoutBar } from './checkout-render.ts';
+import { canSwitch, renderCheckoutBar } from './checkout-render.ts';
 import type { CheckoutSnapshot } from './checkout.ts';
 import { renderSearchHelp, renderSearchInput } from './search-field.ts';
 import { all, checked } from './dom.ts';
@@ -368,7 +368,8 @@ function searchMatches(page: GitHistoryPage | null, query: string) {
     .filter(commit => {
       if (names.length && !matchesPersonName(commit.author, names)) return false;
       if (!terms.length) return true;
-      const fields = [commit.subject, commit.author, ...commit.refs, ...(commit.id === page?.head ? ['HEAD'] : [])].map(field =>
+      const refs = commit.refs.map(ref => ref.label);
+      const fields = [commit.subject, commit.author, ...refs, ...(commit.id === page?.head ? ['HEAD'] : [])].map(field =>
         field.toLowerCase(),
       );
       if (terms.some(term => commit.id.startsWith(term) || fields.some(field => field.includes(term)))) return true;
@@ -408,7 +409,29 @@ function graphSearch(page: GitHistoryPage | null, query: string, matches: Return
   </div>`;
 }
 
-function historyRows(page: GitHistoryPage, matches: Set<string>, currentMatch: string) {
+/** Where a branch label may switch the checkout: the shown repository and its checkout path, or none. */
+type SwitchTarget = { repoId: string; path: string } | null;
+
+/**
+ * A ref label. A watched branch the switch accepts is a button that asks to switch to it; the checked-out branch, its
+ * upstream, tags and other refs are plain labels.
+ */
+function graphRef(ref: GraphRef, page: GitHistoryPage, target: SwitchTarget) {
+  const current = page.branch !== null && ref.fullName === `refs/heads/${page.branch}`;
+  const tone = current ? ' graph-ref-current' : ref.fullName === page.upstreamRef ? ' graph-ref-upstream' : '';
+  const kind = ref.kind === 'tag' ? html`<span class="sr">Tag </span>` : emptyHtml;
+  if (current)
+    return html`<span class="graph-ref${tone}" title="${ref.label} · checked out">${ref.label}<span class="sr"> (checked out)</span></span>`;
+  if (!ref.branch || !target || ref.branch === page.branch)
+    return html`<span class="graph-ref graph-ref-${ref.kind}${tone}" title="${ref.label}">${kind}${ref.label}</span>`;
+  return html`<button type="button" class="graph-ref graph-ref-${ref.kind} graph-ref-switch${tone}" id="graph-ref-${ref.fullName}" title="Switch to ${ref.branch}" aria-label="Switch to ${ref.branch} (${ref.label})" ${action('switch-checkout-branch')} data-repo-id="${target.repoId}" data-branch="${ref.branch}" data-path="${target.path}">${ref.label}</button>`;
+}
+
+/** Branch labels switch only while the loaded refs are current and the checkout can switch. */
+const switchTarget = (repo: Repository, changed: boolean | undefined, checkout: CheckoutSnapshot | undefined): SwitchTarget =>
+  repo.localPath && !changed && canSwitch(checkout) ? { repoId: repo.id, path: repo.localPath } : null;
+
+function historyRows(page: GitHistoryPage, matches: Set<string>, currentMatch: string, target: SwitchTarget) {
   const graph = layoutGitGraph(page.commits);
   const width = laneX(graph.width);
   return html`<div class="graph-columns" aria-hidden="true"><span>Commit history</span><span>Refs and activity</span></div>
@@ -432,7 +455,7 @@ function historyRows(page: GitHistoryPage, matches: Set<string>, currentMatch: s
         <code class="graph-sha" title="${commit.id}">${commit.id.slice(0, 9)}</code>
         <span class="graph-subject" title="${commit.subject}">${commit.subject || '(No commit message)'}</span>
         <span class="graph-author" title="${commit.author}">${commit.author}</span>
-        <div class="graph-badges">${current ? html`<span class="graph-ref graph-ref-current">HEAD</span>` : emptyHtml}${commit.refs.map(ref => html`<span class="graph-ref${ref === page.branch ? ' graph-ref-current' : ref === page.upstream ? ' graph-ref-upstream' : ''}" title="${ref}">${ref}</span>`)}${commit.activity.map(graphActivity)}</div>
+        <div class="graph-badges">${current ? html`<span class="graph-ref graph-ref-current">HEAD</span>` : emptyHtml}${commit.refs.map(ref => graphRef(ref, page, target))}${commit.activity.map(graphActivity)}</div>
       </div>
     </li>`;
     })}</ol>`;
@@ -458,7 +481,7 @@ export function renderGitGraph(
     ${
       repo?.localPath
         ? html`${graphSearch(page, query, matches, currentMatch)}
-        ${page?.commits.length ? historyRows(page, new Set(matches?.ids), currentMatch) : emptyHtml}
+        ${page?.commits.length ? historyRows(page, new Set(matches?.ids), currentMatch, switchTarget(repo, changed, checkout)) : emptyHtml}
         ${loading ? html`<p class="graph-status" role="status">Loading Git history…</p>` : emptyHtml}
         ${error ? html`<p class="graph-status" role="alert">${error}</p>` : emptyHtml}
         ${page?.nextCursor ? html`<div class="foot"><button type="button" id="graph-more" class="btn" ${action('more-graph')} ${loading || error || changed ? html`disabled` : emptyHtml}>Load more commits</button></div>` : emptyHtml}`
