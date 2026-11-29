@@ -124,6 +124,8 @@ function troublePart({ run, tone, note }: import('../activity.ts').CiResult, nam
   return html`<button type="button" class="ghost sm ci-run ${colour}" ${action('detail')} data-event-id="${run.id}" title="${ciPhase(run)} · ${run.title} · ${fullDateTime(run.time)}"><span class="ci-glyph" aria-hidden="true">${glyph}</span> ${named && known ? run.title : ciPhase(run)} ${outcome}${run.stale ? ' on earlier revision' : ''}${named && known && phased ? ` (${ciPhase(run)})` : ''}${!named && known ? html`<span class="ci-pipeline"> · ${run.title}</span>` : emptyHtml}${note ? html`<span class="ci-note"> · ${note}</span>` : emptyHtml}</button>`;
 }
 
+const displayTime = (record: ActivityItem) => record.ciUpdateTime ?? record.time;
+
 /**
  * A row's CI: the count of its runs for the status cell, with a recovery note on its line, the trouble line under
  * line 2, and the run list the count opens. Results that all pass stay folded into the count. A result with a problem puts every
@@ -133,7 +135,7 @@ function troublePart({ run, tone, note }: import('../activity.ts').CiResult, nam
 function relatedCi(record: ActivityItem, groups: Groups) {
   const { results, historyCount } = record.ciSummary ?? { results: [], historyCount: 0 };
   const host = record.ciHost
-    ? html`<button type="button" class="ghost sm ci-host" ${action('detail')} data-event-id="${record.ciHost}">${record.highlight ? 'View pull request' : 'View tested change'}</button>`
+    ? html`<button type="button" class="ghost sm ci-host" ${action('detail')} data-event-id="${record.ciHost}">View tested change</button>`
     : emptyHtml;
   const passing = results.every(({ run, tone, note }) => tone === 'ok' && !note && !run.stale);
   const phases = Map.groupBy(results, ({ run }) => run.title);
@@ -161,7 +163,7 @@ function relatedCi(record: ActivityItem, groups: Groups) {
   const listId = `ci-runs-${record.groupKey}`;
   const count = html`<button type="button" class="ghost sm ci-count" id="ci-count-${record.groupKey}" ${action('toggle-group')} aria-controls="${listId}" aria-expanded="${groups.get(id) ?? false}">${label}${again}<span aria-hidden="true"> ›</span></button>`;
   // The list is a disclosure that the count in the status cell opens; its own summary stays hidden.
-  const runs = html`<details class="linked-event ci-history" id="${listId}" ${disclosure(groups, id)}><summary hidden></summary><div class="ci-rollup">${passing ? results.map(({ run }) => ciRunButton(run, record.time, 'neutral', results.length > 1)) : emptyHtml}${history.map(run => ciRunButton(run, record.time, 'neutral'))}${historyCount > history.length ? html`<button type="button" class="ghost sm" ${action('detail')} data-event-id="${record.id}" data-related>View all CI runs</button>` : emptyHtml}</div></details>`;
+  const runs = html`<details class="linked-event ci-history" id="${listId}" ${disclosure(groups, id)}><summary hidden></summary><div class="ci-rollup">${passing ? results.map(({ run }) => ciRunButton(run, displayTime(record), 'neutral', results.length > 1)) : emptyHtml}${history.map(run => ciRunButton(run, displayTime(record), 'neutral'))}${historyCount > history.length ? html`<button type="button" class="ghost sm" ${action('detail')} data-event-id="${record.id}" data-related>View all CI runs</button>` : emptyHtml}</div></details>`;
   return { count, trouble, runs };
 }
 
@@ -249,10 +251,11 @@ function renderExtra(
 ) {
   const tokens: SafeHtml[] = [];
   const panels: SafeHtml[] = [ciRuns];
-  if (record.unseen && record.events.length > 1) {
+  const updates = record.events.filter(event => record.kind === 'build' || event.kind !== 'build');
+  if (record.unseen && updates.length > 1) {
     const panelId = `trail-${record.groupKey}`;
-    tokens.push(panelToken(panelId, `activity-${record.groupKey}`, groups, `${record.events.length} updates`, true));
-    panels.push(renderTrail(record, { groups, id: panelId }));
+    tokens.push(panelToken(panelId, `activity-${record.groupKey}`, groups, `${updates.length} updates`, true));
+    panels.push(renderTrail({ ...record, events: updates }, { groups, id: panelId }));
   }
   if (related) {
     const { token, panel } = linkedEvent(record, related, groups);
@@ -523,7 +526,10 @@ const SEEN_SLOT = html`<span class="ghost sm seen-toggle-slot slot" aria-hidden=
  */
 function renderRowActions(record: ActivityItem, fullTitle: string, ackIds: string, ackLinkedPush: boolean) {
   const azure = azureLink(record.url);
-  return html`<div class="rowact"><time class="row-time" datetime="${record.time}" title="${fullDateTime(record.time)}">${timeInRow(record.time, record.time)}</time>${azure === emptyHtml ? AZURE_SLOT : azure}${record.imported ? SEEN_SLOT : html`<button class="ghost sm seen-toggle" type="button" id="seen-${record.groupKey}" ${action('ack-item')} data-event-id="${record.id}" data-mark-seen="${record.unseen}" data-event-ids="${ackIds}" aria-pressed="${!record.unseen}" aria-label="Seen: ${fullTitle}${ackLinkedPush ? ' and linked push' : ''}">${icons.seenBox}<span class="seen-label">Seen</span></button>`}</div>`;
+  const time = displayTime(record);
+  const dateTime = record.ciUpdateTime === undefined ? record.time : new Date(record.ciUpdateTime).toISOString();
+  const label = `${record.ciUpdateTime === undefined ? '' : 'CI update · '}${fullDateTime(time)}`;
+  return html`<div class="rowact"><time class="row-time" datetime="${dateTime}" title="${label}">${record.ciUpdateTime === undefined ? '' : 'CI '}${timeInRow(time, time)}</time>${azure === emptyHtml ? AZURE_SLOT : azure}${record.imported ? SEEN_SLOT : html`<button class="ghost sm seen-toggle" type="button" id="seen-${record.groupKey}" ${action('ack-item')} data-event-id="${record.id}" data-mark-seen="${record.unseen}" data-event-ids="${ackIds}" aria-pressed="${!record.unseen}" aria-label="Seen: ${fullTitle}${ackLinkedPush ? ' and linked push' : ''}">${icons.seenBox}<span class="seen-label">Seen</span></button>`}</div>`;
 }
 
 /**
@@ -533,14 +539,14 @@ function renderRowActions(record: ActivityItem, fullTitle: string, ackIds: strin
  */
 function dayHeader(groupId: string, day: string, first: ActivityItem, tree: import('../activity-tree.ts').TreeRow | undefined) {
   // Keyed by the row it starts: a day can start twice when a CI group sorts by a newer time than it shows.
-  return html`<li class="day" id="day-${groupId}-${first.groupKey}">${tree ? renderTreePassThrough(tree) : emptyHtml}<time datetime="${day}">${dayLabel(first.time)}</time></li>`;
+  return html`<li class="day" id="day-${groupId}-${first.groupKey}">${tree ? renderTreePassThrough(tree) : emptyHtml}<time datetime="${day}">${dayLabel(displayTime(first))}</time></li>`;
 }
 
 /** The day of each row that starts a new local day, or '' when it continues the day above. Invalid times start none. */
 function rowDays(records: ActivityItem[]) {
   let previous = '';
   return records.map(record => {
-    const day = localDay(record.time);
+    const day = localDay(displayTime(record));
     if (!day || day === previous) return '';
     previous = day;
     return day;
