@@ -26,6 +26,8 @@ export function replacementFocus(id: string) {
   if (checkoutAction) return document.getElementById(`checkout-state-${checkoutAction[1]}`);
   if (id === 'activity-branch-action') return checked(document.querySelector('.checkout-bar'), HTMLElement, '.checkout-bar');
   if (id === 'graph-clear-search') return document.getElementById('graph-search');
+  // A graph branch label leaves or stops being a button after a switch; the checkout bar reports the result.
+  if (id.startsWith('graph-ref-')) return document.querySelector<HTMLElement>('.git-graph .checkout-bar');
   const filterTrigger =
     id === 'kind-toggle' || id.startsWith('kind-option-') || id.startsWith('summary-ci-')
       ? 'kind-toggle'
