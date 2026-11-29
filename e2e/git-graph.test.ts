@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { capture, cleanupStack, defer, listen, openPage, refreshNow } from './fixtures/app.ts';
 import { createCheckoutGit } from '../server/checkout-git.ts';
 import { expect } from '@playwright/test';
@@ -14,7 +15,10 @@ test('Git Graph shows a merged branch and exact CI links alongside the Activity 
   const { source, local, repo, checkoutGit, commit } = checkoutFixture(cleanupStack(t));
   git(local, 'switch', '-c', 'graph-topic');
   const topicSubject = 'Feature branch work · Andre\u0301 Lane';
-  git(local, 'commit', '--allow-empty', '--author', 'José van Dijk <jose@example.test>', '-m', topicSubject);
+  // Pass the subject on stdin: Git on macOS precomposes command-line arguments, which would drop the decomposed accent.
+  execFileSync('git', ['-C', local, 'commit', '--allow-empty', '--author', 'José van Dijk <jose@example.test>', '-F', '-'], {
+    input: topicSubject,
+  });
   const topic = git(local, 'rev-parse', 'HEAD');
   git(local, 'push', '--set-upstream', 'origin', 'graph-topic');
   git(source, 'fetch', 'origin');
