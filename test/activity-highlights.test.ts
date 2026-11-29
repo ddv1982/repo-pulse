@@ -209,6 +209,24 @@ test('new linked CI brings a seen merge back as one unread row with both pipelin
   store.close();
 });
 
+test('a PR milestone after linked CI keeps its own timestamp', () => {
+  const store = createStore(':memory:', { highlights: true });
+  store.saveRepo(repo);
+  const reviewer = { name: 'Jo', required: true, vote: 10 };
+  store.insertEvents([
+    pr('ready', 1, { previewCommit: 'preview' }),
+    run('1', 2, 1, 'failed', 'preview'),
+    pr('approved', 3, { previewCommit: 'preview', reviewers: [reviewer], voteChanges: [reviewer] }),
+  ]);
+  const approved = store.queryActivity({ view: 'new' }).items[0];
+  assert.equal(approved?.id, 'approved');
+  assert.equal(approved.time, time(3));
+  assert.equal(approved.ciUpdateTime, undefined);
+  assert.deepEqual(approved.unseenIds, ['approved', '1']);
+  assert.equal(approved.ciSummary?.results[0]?.run.time, time(2));
+  store.close();
+});
+
 test('only a unique tested push hosts branch CI, and unmatched failures stay visible', () => {
   const store = createStore(':memory:', { highlights: true });
   store.saveRepo(repo);

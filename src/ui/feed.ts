@@ -251,10 +251,11 @@ function renderExtra(
 ) {
   const tokens: SafeHtml[] = [];
   const panels: SafeHtml[] = [ciRuns];
-  if (record.unseen && record.events.length > 1 && record.ciUpdateTime === undefined) {
+  const updates = record.events.filter(event => record.kind === 'build' || event.kind !== 'build');
+  if (record.unseen && updates.length > 1) {
     const panelId = `trail-${record.groupKey}`;
-    tokens.push(panelToken(panelId, `activity-${record.groupKey}`, groups, `${record.events.length} updates`, true));
-    panels.push(renderTrail(record, { groups, id: panelId }));
+    tokens.push(panelToken(panelId, `activity-${record.groupKey}`, groups, `${updates.length} updates`, true));
+    panels.push(renderTrail({ ...record, events: updates }, { groups, id: panelId }));
   }
   if (related) {
     const { token, panel } = linkedEvent(record, related, groups);
