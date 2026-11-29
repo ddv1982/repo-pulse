@@ -12,7 +12,7 @@ import type { SqlRow } from './store-records.ts';
 import type { ActivityEvent, ActivityItem, ActivityRequest, ActivityPage } from '../src/activity.ts';
 import { conflict, invalid } from './errors.ts';
 
-type Group = { key: string; time: number; observed: number; representative: string; linked: number };
+type Group = { key: string; time: number; observed: number; representative: string; ciLatest: number };
 type FilterRow = { kind: string; status: string; evidence: string };
 type CountRow = {
   kind: string;
@@ -66,7 +66,8 @@ const grouped = (selection: string) => `
   SELECT group_stats.*, member.kind, member.status_id AS status, member.evidence_id AS evidence
   FROM (
     SELECT group_key AS key, MAX(time) AS time, MAX(observed) AS observed, SUM(unseen) AS unseen,
-      MAX(host_id IS NOT NULL) AS linked, SUM(CASE WHEN host_id IS NULL THEN unseen ELSE 0 END) AS primary_unseen,
+      MAX(time)>MAX(CASE WHEN host_id IS NULL THEN time END) AS ci_latest,
+      SUM(CASE WHEN host_id IS NULL THEN unseen ELSE 0 END) AS primary_unseen,
       CASE WHEN MAX(host_id) IS NOT NULL THEN MAX(host_id) WHEN COUNT(*) = 1 THEN MAX(event_id) ELSE (
         SELECT candidate.event_id FROM ${selection} candidate WHERE candidate.group_key = source.group_key
         ORDER BY CASE WHEN candidate.kind='branch-deleted' AND candidate.group_key LIKE '["branch",%' THEN 0 ELSE 1 END,
@@ -221,7 +222,7 @@ function pageQuery(
       selected_page AS (SELECT * FROM matched WHERE ${visibleRows} ${boundary} ORDER BY time DESC,observed DESC,key DESC LIMIT ?)
       SELECT
         ${linkRows} AS ci,
-        (SELECT json_group_array(json_object('key',key,'time',time,'observed',observed,'representative',representative,'linked',linked)) FROM selected_page) AS groups,
+        (SELECT json_group_array(json_object('key',key,'time',time,'observed',observed,'representative',representative,'ciLatest',ci_latest)) FROM selected_page) AS groups,
         (SELECT json_group_array(json_object('kind',kind,'count',count,'newItems',newItems,'newPrimaryItems',newPrimaryItems,'newUpdates',newUpdates,
           'running',running,'queued',queued,'failed',failed))
           FROM (SELECT kind,COUNT(*) AS count,SUM(unseen>0) AS newItems,SUM(primary_unseen>0) AS newPrimaryItems,SUM(unseen) AS newUpdates,
@@ -578,7 +579,7 @@ export function createActivityQuery(
     const items = selectedGroups.flatMap(group => {
       const item = projectActivity(group.key, members.get(group.key) || [], group.representative);
       if (!item) return [];
-      if (group.linked) item.ciUpdateTime = group.time;
+      if (group.ciLatest) item.ciUpdateTime = group.time;
       return item;
     });
     attachCi(items, links, members);
