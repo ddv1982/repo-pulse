@@ -247,10 +247,10 @@ test('a branch label on Git Graph switches the checkout after the usual confirma
   await page.goto(`${url}/#graph`);
   const release = page.getByRole('button', { name: 'Switch to release (origin/release)' });
   await expect(release).toBeVisible();
-  // The checked-out branch, an unwatched branch and the upstream of the current branch's own label stay plain.
+  // The checked-out branch, its upstream and an unwatched branch stay plain.
   await expect(page.locator('.graph-ref', { hasText: /^main \(checked out\)$/ })).toHaveCount(1);
   await expect(page.locator('button.graph-ref', { hasText: 'origin/unwatched' })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Switch to main (origin/main)' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Switch to main (origin/main)' })).toHaveCount(0);
 
   await release.focus();
   await page.keyboard.press('Enter');
@@ -268,6 +268,8 @@ test('a branch label on Git Graph switches the checkout after the usual confirma
   await expect(page.locator('.graph-ref', { hasText: /^release \(checked out\)$/ })).toHaveCount(1);
   await expect(page.locator('#checkout-state-' + repo.id)).toBeFocused();
   await expect(page.getByRole('button', { name: 'Switch to main (main)' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Switch to main (origin/main)' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Switch to release (origin/release)' })).toHaveCount(0);
 });
 
 test('picking a repository with the pointer leaves no focus ring, while keyboard focus still shows one', async t => {
