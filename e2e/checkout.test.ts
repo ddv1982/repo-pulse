@@ -73,6 +73,8 @@ test('a New branch detail reviews a rewritten tracking ref before switching, the
 
   await expect(page).toHaveURL(/#event\//);
   const checkout = page.locator('#checkout-state-repo');
+  // The Switch button also names the branch, so wait for it to leave: Git can take longer than 5s under a loaded suite.
+  await expect(checkout.locator('#activity-branch-action')).toHaveCount(0, { timeout: 20000 });
   await expect(checkout).toContainText(branch);
   await expect(checkout).toContainText('Local changes');
   await expect(checkout).toBeFocused();
