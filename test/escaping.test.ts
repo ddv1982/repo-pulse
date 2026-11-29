@@ -278,7 +278,6 @@ const reading = (name: string, fields: Partial<CheckoutSnapshot> = {}): Checkout
   behind: 0,
   dirty: false,
   lastBranchCheck: { at: time, matchesFetchedTip: true },
-  nextStep: probe(`${name}.nextStep`),
   ...fields,
 });
 
@@ -292,19 +291,14 @@ const checkouts: Record<string, CheckoutSnapshot> = {
     followup: { id: hidden('reviewed.followup.id'), source: probe('reviewed.followup.source') },
     review: {
       kind: 'local-followup',
-      branch: hidden('reviewed.review.branch'),
       commits: [{ id: probe('reviewed.review.commits.id'), subject: probe('reviewed.review.commits.subject') }],
       canRemove: true,
     },
   }),
-  // A follow-up in its own worktree names the worktree; its source shows only once the old branch is reviewed.
-  worktree: reading('worktree', {
+  // An open follow-up names its old branch only once it is reviewed.
+  unreviewed: reading('unreviewed', {
     state: 'current',
-    followup: {
-      id: hidden('worktree.followup.id'),
-      source: hidden('worktree.followup.source'),
-      workspace: probe('worktree.followup.workspace'),
-    },
+    followup: { id: hidden('unreviewed.followup.id'), source: hidden('unreviewed.followup.source') },
   }),
   detached: reading('detached', { state: 'detached', branch: '', head: probe('detached.head') }),
 };
@@ -506,7 +500,6 @@ const views: Record<string, View> = {
       'blocked.diagnostic.comparison.tip',
       'blocked.diagnostic.comparison.commits.id',
       'blocked.diagnostic.comparison.commits.subject',
-      'blocked.nextStep',
       'job.error.message',
       'repo.project',
       'repo.localPath',
@@ -559,7 +552,6 @@ const views: Record<string, View> = {
       'switchable.diagnostic.comparison.tip',
       'switchable.diagnostic.comparison.commits.id',
       'switchable.diagnostic.comparison.commits.subject',
-      'switchable.nextStep',
       'blocked.branch',
       'blocked.diagnostic.title',
       'blocked.upstream',
@@ -570,19 +562,13 @@ const views: Record<string, View> = {
       'blocked.diagnostic.comparison.tip',
       'blocked.diagnostic.comparison.commits.id',
       'blocked.diagnostic.comparison.commits.subject',
-      'blocked.nextStep',
       'reviewed.branch',
       'reviewed.upstream',
       'reviewed.followup.source',
-      'reviewed.review.commits.id',
       'reviewed.review.commits.subject',
-      'reviewed.nextStep',
-      'worktree.branch',
-      'worktree.upstream',
-      'worktree.followup.workspace',
-      'worktree.nextStep',
+      'unreviewed.branch',
+      'unreviewed.upstream',
       'detached.upstream',
-      'detached.nextStep',
     ],
     sinks: [
       ...['switchable', 'blocked'].flatMap(name =>

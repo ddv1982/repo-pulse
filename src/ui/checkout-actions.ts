@@ -32,7 +32,6 @@ export function createCheckoutActions({
   | 'switch-checkout-target'
   | 'review-checkout-branch'
   | 'remove-checkout-branch'
-  | 'carry-checkout-branch'
 > {
   /** A check, a pull or a branch follow-up action on the checkout the page shows. */
   async function updateCheckout(id: string, command: { operation: 'check' | 'pull' } | BranchAction, checkout: CheckoutSnapshot) {
@@ -86,20 +85,6 @@ export function createCheckoutActions({
         () => updateCheckout(id, { operation, planId }, checkout),
         'Remove local branch',
         { subject: followup.source, destructive: true },
-      );
-    }
-    if (operation === 'carry') {
-      const reviewPanel = element.closest('[data-checkout-review]');
-      if (!reviewPanel) throw new Error('Repo Pulse: missing required element [data-checkout-review]');
-      const commits = [...reviewPanel.querySelectorAll('input:checked')]
-        .filter(input => input instanceof HTMLInputElement)
-        .map(input => input.value);
-      if (!commits.length) return toast('Select at least one commit to carry.');
-      return confirm(
-        `Apply selected commits to ${checkout.review?.branch}?`,
-        'Git will apply your selection on a new local branch in its original order, then switch to it. If Git stops, the follow-up stays in a separate worktree.',
-        () => updateCheckout(id, { operation, planId, commits }, checkout),
-        'Create branch and apply',
       );
     }
     return updateCheckout(id, { operation, planId }, checkout);
@@ -226,6 +211,5 @@ export function createCheckoutActions({
     'switch-checkout-target': element => branchAction(element, 'switch-update'),
     'review-checkout-branch': element => branchAction(element, 'review'),
     'remove-checkout-branch': element => branchAction(element, 'remove'),
-    'carry-checkout-branch': element => branchAction(element, 'carry'),
   };
 }

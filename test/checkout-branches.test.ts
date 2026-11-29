@@ -9,7 +9,7 @@ import type { TestContext } from 'node:test';
 import { createCheckoutGit } from '../server/checkout-git.ts';
 import { runGit, type GitRunner } from '../server/git.ts';
 import type { Observation, Observations } from '../server/checkout-observations.ts';
-import type { BranchAction, CheckoutStatus } from '../src/contract.ts';
+import type { CheckoutStatus } from '../src/contract.ts';
 import {
   actions,
   adviceOf,
@@ -674,9 +674,8 @@ async function setup(
     second,
     checkout,
     switchTarget: () => adapter.branchAction(repo, { operation: 'switch-update', prId: pr.id, result: pr.result }, expectedOf(checkout)),
-    // The tests pass commits only with carry, so each call makes one of the BranchAction variants.
-    act: (target: CheckoutStatus, operation: 'review' | 'remove' | 'carry', extra?: { commits: string[] }) =>
-      adapter.branchAction(repo, { operation, planId: followupOf(target).id, ...extra } as BranchAction, expectedOf(target)),
+    act: (target: CheckoutStatus, operation: 'review' | 'remove') =>
+      adapter.branchAction(repo, { operation, planId: followupOf(target).id }, expectedOf(target)),
   };
 }
 
@@ -842,57 +841,20 @@ test('a detached worktree bisecting the old branch prevents removal', async t =>
   git(worktree, 'bisect', 'reset');
 });
 
-test('carry applies only selected follow-up commits and leaves both original branch refs untouched', async t => {
-  const { local, first, second, tip, switchTarget, act } = await setup(t, { followup: true });
+test('review lists follow-up commits without applying them: no ref or worktree changes', async t => {
+  const { local, first, second, switchTarget, act } = await setup(t, { followup: true });
   const { checkout } = await switchTarget();
+  const refs = () => git(local, 'for-each-ref', '--format=%(refname) %(objectname)');
+  const worktrees = () => git(local, 'worktree', 'list', '--porcelain');
+  const [beforeRefs, beforeWorktrees] = [refs(), worktrees()];
   const review = branchReviewOf(await act(checkout, 'review'));
+  assert.equal(review.kind, 'local-followup');
   assert.deepEqual(
     present(review.commits).map(commit => commit.id),
     [first, second],
   );
-  await assert.rejects(act(checkout, 'carry', { commits: [tip] }), /selected commits/);
-  const result = await act(checkout, 'carry', { commits: [present(second)] });
-  assert.equal(linked(result.checkout).branch, review.branch);
-  assert.equal(git(local, 'rev-parse', 'release'), tip);
-  assert.equal(git(local, 'rev-parse', 'topic'), second);
-  assert.equal(git(local, 'log', '-1', '--format=%s'), 'second local commit');
-  assert.equal(git(local, 'log', '-1', '--format=%P'), tip);
-  assert.deepEqual(git(local, 'diff', '--name-only', 'release', 'HEAD').split('\n'), ['second.txt']);
-});
-
-test('carry turns off submodule recursion for its worktree and cherry-pick, as Pull does', async t => {
-  const calls: string[][] = [];
-  const run: GitRunner = async (path, args, options) => {
-    calls.push(args);
-    return runGit(path, args, options);
-  };
-  const { local, second, switchTarget, act } = await setup(t, { followup: true, run });
-  git(local, 'config', 'submodule.recurse', 'true');
-  const { checkout } = await switchTarget();
-  await act(checkout, 'review');
-  await act(checkout, 'carry', { commits: [present(second)] });
-  const configs = (args: string[]) => args.flatMap((arg, index) => (args[index - 1] === '-c' ? [arg] : []));
-  const worktree = present(calls.find(args => args.includes('worktree') && args.includes('add')));
-  const pick = present(calls.find(args => args.includes('cherry-pick')));
-  assert.ok(configs(worktree).includes('submodule.recurse=false'), `worktree add: ${worktree.join(' ')}`);
-  assert.ok(configs(pick).includes('submodule.recurse=false'), `cherry-pick: ${pick.join(' ')}`);
-});
-
-test('carry conflicts remain in a separate worktree for native Git continue or abort', async t => {
-  const { local, second, tip, switchTarget, act } = await setup(t, { followup: true, conflict: true });
-  const { checkout } = await switchTarget();
-  const result = await act(checkout, 'carry', { commits: [present(second)] });
-  assert.match(present(outcome(result).nextStep), /Continue or abort/);
-  assert.equal(linked(result.checkout).branch, 'release');
-  assert.equal(git(local, 'rev-parse', 'release'), tip);
-  assert.equal(git(local, 'rev-parse', 'topic'), second);
-  const workspace = followupOf(result.checkout).workspace;
-  assert.ok(workspace);
-  assert.equal(followupOf((await act(checkout, 'review')).checkout).workspace, workspace);
-  assert.equal(git(workspace, 'rev-parse', 'CHERRY_PICK_HEAD'), second);
-  assert.match(readFileSync(join(workspace, 'second.txt'), 'utf8'), /<<<<<<< HEAD/);
-  git(workspace, 'cherry-pick', '--abort');
-  assert.equal(git(workspace, 'rev-parse', 'HEAD'), tip);
+  assert.equal(refs(), beforeRefs);
+  assert.equal(worktrees(), beforeWorktrees);
 });
 
 test('local branches lists the checkout heads without switching', async t => {
