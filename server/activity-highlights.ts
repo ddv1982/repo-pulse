@@ -4,7 +4,8 @@ import type { ActivityEvent, ActivityItem, HighlightReason } from '../src/activi
 import { activeCi, applyCiSummary, ciAttempt, type CiAttempt } from './activity-ci-summary.ts';
 
 type Entry = { event: ActivityEvent; key: string; sequence: number; status: string; time: number; observed: number; defaultRef: string };
-type Highlight = { reason: HighlightReason; ci?: CiAttempt[]; host?: string; mergeCommit?: string };
+type Highlight = { reason: HighlightReason; ci?: CiAttempt[]; host?: string; mergeCommit?: string; fold?: CiFold };
+type CiFold = { runKey: string; hostKey: string; hostId: string };
 const keyOf = (...parts: unknown[]) => JSON.stringify(parts);
 const prNumber = (event: ActivityEvent) => /^refs\/pull\/(\d+)\/merge$/.exec(event.data?.sourceBranch ?? '')?.[1];
 const pipeline = (event: ActivityEvent) => (event.data?.definition?.id == null ? undefined : String(event.data.definition.id));
@@ -111,7 +112,7 @@ function projectHighlights(entries: Entry[]) {
     );
   }
   applyRefHighlights(entries, pullRequests, landings, add);
-  projectCi([...builds.values()], pullRequests, latestHosts, landings, highlights);
+  projectCi([...builds.values()], pullRequests, latestHosts, landings, pushHosts(entries), highlights);
   return highlights;
 }
 
@@ -229,11 +230,59 @@ function applyRefHighlights(
   }
 }
 
+function pushHosts(entries: Entry[]) {
+  const candidates = new Map<string, Entry[]>();
+  for (const entry of entries) {
+    const { event } = entry;
+    if (event.kind !== 'push') continue;
+    for (const ref of event.data?.refUpdates ?? []) {
+      if (ref.name !== entry.defaultRef || !ref.newObjectId || /^0+$/.test(ref.newObjectId)) continue;
+      const key = landingKey(event.repoId, ref.name, ref.newObjectId);
+      const sameTip = candidates.get(key);
+      if (sameTip) sameTip.push(entry);
+      else candidates.set(key, [entry]);
+    }
+  }
+  return candidates;
+}
+
+function testedPush(run: Entry, candidates: Entry[] | undefined, highlights: Map<string, Highlight>) {
+  const queuedAt = Date.parse(run.event.data?.buildStartedAt ?? '');
+  const eligible = candidates?.filter(candidate => candidate.time <= queuedAt);
+  const push = eligible?.length === 1 ? eligible[0] : undefined;
+  if (push && push.event.data?.refUpdates?.length === 1 && highlights.get(push.event.id)?.reason === 'default-push') return push;
+}
+
+function projectBranchCi(
+  entry: Entry,
+  landings: Map<string, Entry>,
+  pushes: Map<string, Entry[]>,
+  highlights: Map<string, Highlight>,
+  attach: (host: Entry | undefined, link: CiAttempt) => void,
+  fail: (run: Entry, host: Entry | undefined, fold: boolean) => void,
+) {
+  const { event, status, defaultRef } = entry;
+  const ref = event.data?.sourceBranch;
+  const tested = sha(event.data?.sourceVersion);
+  const reason = event.data?.reason ?? '';
+  const key = ref && tested ? landingKey(event.repoId, ref, tested) : undefined;
+  const scheduled = ['schedule', 'scheduleForced'].includes(reason);
+  const landing = key && !scheduled ? landings.get(key) : undefined;
+  const beforeLanding = Boolean(landing && started(entry) < landing.time);
+  const push =
+    key && !landing && ['individualCI', 'batchedCI'].includes(reason) ? testedPush(entry, pushes.get(key), highlights) : undefined;
+  const host = landing ?? push;
+  if (host) attach(host, { ...ciLink(entry, false, Boolean(landing)), beforeLanding });
+  const bad = status === 'failed' || status === 'partially-succeeded';
+  if (bad && ((host && !beforeLanding) || ref === defaultRef || ref?.startsWith('refs/tags/') || !ref)) fail(entry, host, !beforeLanding);
+}
+
 function projectCi(
   builds: Entry[],
   pullRequests: Map<string, Entry[]>,
   hosts: Map<string, Entry>,
   landings: Map<string, Entry>,
+  pushes: Map<string, Entry[]>,
   highlights: Map<string, Highlight>,
 ) {
   builds.sort((a, b) => started(a) - started(b) || a.time - b.time || a.sequence - b.sequence);
@@ -242,26 +291,22 @@ function projectCi(
     const highlight = host && highlights.get(host.event.id);
     if (highlight) (highlight.ci ??= []).push(link);
   };
+  const fail = (run: Entry, host: Entry | undefined, fold: boolean) =>
+    highlights.set(run.event.id, {
+      reason: 'ci-failed',
+      ...(host ? { host: host.event.id } : {}),
+      ...(host && fold ? { fold: { runKey: run.key, hostKey: host.key, hostId: host.event.id } } : {}),
+    });
   for (const entry of builds) {
-    const { event, status, defaultRef } = entry;
+    const { event, status } = entry;
     if (!['succeeded', 'failed', 'partially-succeeded', 'queued', 'running', 'canceling'].includes(status)) continue;
-    const bad = status === 'failed' || status === 'partially-succeeded';
-    const data = event.data;
-    const ref = data?.sourceBranch;
     const number = prNumber(event);
-    const pr = keyOf(event.repoId, number);
-    const host = hosts.get(pr);
-    const tested = sha(data?.sourceVersion);
-    const failed: Highlight = { reason: 'ci-failed', ...(host ? { host: host.event.id } : {}) };
     if (!number) {
-      const landing = ref && tested ? landings.get(landingKey(event.repoId, ref, tested)) : undefined;
-      if (landing && !['schedule', 'scheduleForced'].includes(data?.reason ?? '')) {
-        attach(landing, { ...ciLink(entry, false, true), beforeLanding: started(entry) < landing.time });
-      }
-      if (bad && (ref === defaultRef || ref?.startsWith('refs/tags/') || !ref))
-        highlights.set(event.id, landing ? { ...failed, host: landing.event.id } : failed);
+      projectBranchCi(entry, landings, pushes, highlights, attach, fail);
       continue;
     }
+    const pr = keyOf(event.repoId, number);
+    const host = hosts.get(pr);
     const history = pullRequests.get(pr) ?? [];
     const evidence = validationRevision(entry, history);
     const latest = history.findLast(item => !item.event.imported) ?? history.at(-1);
@@ -275,7 +320,8 @@ function projectCi(
     if (!failures.has(track)) failures.set(track, state);
     const decision = validationDecision(entry, latest, evidence, state);
     attach(host, decision.recovered ? { ...link, outcome: 'passing again' } : link);
-    if (decision.highlight) highlights.set(event.id, failed);
+    if (decision.highlight)
+      fail(entry, host, latest?.event.data?.status === 'active' && evidence.revision >= 0 && !link.stale && !link.revisionUnverified);
   }
 }
 
@@ -345,6 +391,7 @@ export function attachHighlights(items: ActivityItem[], highlights: Map<string, 
     if (item.kind === 'push' && item.data?.refUpdates?.length === 1 && item.data.mergeEvidence) {
       item.data = { ...item.data, mergeEvidence: { ...item.data.mergeEvidence, prs: [] } };
     }
-    if (highlight.ci) applyCiSummary(item, highlight.ci, 6);
+    // PR detail has a separate full activity history. Pushes expose their exact-revision runs within the row.
+    if (highlight.ci) applyCiSummary(item, highlight.ci, item.kind === 'push' ? Infinity : 6);
   }
 }
