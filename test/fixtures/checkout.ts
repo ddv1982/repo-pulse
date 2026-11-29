@@ -139,7 +139,6 @@ export function outcome(result: ActivitySwitchResult | BranchActionResult): {
   checkout: CheckoutStatus;
   message?: string | undefined;
   notice?: string | undefined;
-  nextStep?: string | undefined;
   review?: Review | undefined;
   switchReview?: ActivitySwitchReview | undefined;
 } {

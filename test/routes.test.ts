@@ -211,7 +211,8 @@ test('a checkout command is read at the route into one operation, and its answer
   for (const body of [
     { operation: 'pull' },
     { operation: 'pull', expected: { ...expected, upstream: null } },
-    { operation: 'carry', planId, commits: [], expected },
+    // Repo Pulse never applies commits, so the former carry action is refused like any unknown one.
+    { operation: 'carry', planId, commits: ['a'.repeat(40)], expected },
     { operation: 'remove', planId: 'not-a-plan', expected },
     { operation: 'rebase', expected },
   ]) {

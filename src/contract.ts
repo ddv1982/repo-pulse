@@ -299,11 +299,10 @@ export type CheckoutDiagnostic = {
   comparison?: Rewrite;
 };
 /** The part of a follow-up plan a checkout status shows. */
-export type FollowupSummary = { id: string; source: string; workspace?: string | undefined };
+export type FollowupSummary = { id: string; source: string };
 export type Review = {
   kind: 'included' | 'local-followup' | 'unknown' | 'changed' | 'occupied';
   commits?: { id: string; subject: string }[];
-  branch?: string;
   canRemove?: boolean;
 };
 export type GitStatus = {
@@ -362,12 +361,10 @@ export type CheckoutStatus = DecoratedCheckout | { state: 'unavailable' | 'not-l
 /** A check or pull, with the checkout read after it. */
 export type CheckoutUpdateResult = { checkout: CheckoutStatus; updated: boolean };
 /**
- * A branch action, with the checkout read after it: a message, a review of the branch, or a next step.
+ * A branch action, with the checkout read after it: a message or a review of the branch.
  */
 export type BranchActionResult =
-  | { checkout: CheckoutStatus; message: string; review?: undefined; nextStep?: undefined }
-  | { checkout: CheckoutStatus; review: Review; message?: undefined; nextStep?: undefined }
-  | { checkout: CheckoutStatus; message: string; nextStep: string; review?: undefined };
+  { checkout: CheckoutStatus; message: string; review?: undefined } | { checkout: CheckoutStatus; review: Review; message?: undefined };
 /**
  * A switch to an activity's branch: switched (with a notice), refused (with a message), or waiting for the reader to
  * confirm the review.
@@ -406,11 +403,9 @@ export type CheckoutsResponse = Record<string, CheckoutStatus>;
 export type CheckoutStatusResponse = CheckoutStatus;
 /** GET /api/repos/:id/checkout/branches. */
 export type CheckoutBranchesResponse = { branches: { name: string; local: boolean }[] };
-/** A step of a branch follow-up: switch to the PR target and update it, review or remove the old branch, or carry commits. */
+/** A step of a branch follow-up: switch to the PR target and update it, or review or remove the old branch. */
 export type BranchAction =
-  | { operation: 'switch-update'; prId: number; result: string }
-  | { operation: 'review' | 'remove'; planId: string }
-  | { operation: 'carry'; planId: string; commits: string[] };
+  { operation: 'switch-update'; prId: number; result: string } | { operation: 'review' | 'remove'; planId: string };
 /**
  * A Git action on a linked checkout, as the server acts on it once the route has read the request. Each names the
  * checkout the page showed in `expected`; the server checks it against the checkout before it changes anything.

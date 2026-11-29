@@ -296,7 +296,6 @@ const observation = fields({
 const followup = fields({
   id: string,
   source: string,
-  workspace: maybe(string),
   path: string,
   sourceHead: string,
   targetRef: string,

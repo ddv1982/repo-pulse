@@ -14,7 +14,6 @@ const resources: Partial<Record<ClickAction, string>> = {
   'switch-checkout-target': 'checkout',
   'review-checkout-branch': 'checkout',
   'remove-checkout-branch': 'checkout',
-  'carry-checkout-branch': 'checkout',
   'update-filter': 'saved-filters',
   'delete-filter': 'saved-filters',
   'remove-repo': 'repos',

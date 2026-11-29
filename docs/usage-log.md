@@ -13,3 +13,4 @@ The [usage period](BACKLOG.md#usage-period) from the [improvement plan](archive/
 ## Friction
 
 - 2026-11-29: Wanted to switch branches straight from a Git Graph branch label, as in VS Code's Git Graph. Added as an owner-approved exception to the usage period: branch labels switch through the existing verified switch; no commit or detached HEAD checkout.
+- 2026-11-29: "Read-only" no longer described the checkout actions. Replaced it with the follow-only rule in MAINTAINING.md and README, owner-approved during the usage period, and removed the one action that broke it: carrying follow-up commits by cherry-pick. Review still lists those commits.

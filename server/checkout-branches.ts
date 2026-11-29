@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { access, chmod, copyFile, mkdtemp, rm, rmdir } from 'node:fs/promises';
+import { chmod, copyFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { ancestry, isCommit, readRef, switchLocalBranch, type Upstream } from './git.ts';
 import { isSymbolicRef, worktreeUsesBranch } from './checkout-delete-guard.cjs';
 import type { CheckoutContext } from './checkout-context.ts';
@@ -36,14 +36,6 @@ export function isBranchAction(input: unknown): input is BranchAction {
   if (input.operation === 'switch-update')
     return 'prId' in input && Number.isSafeInteger(input.prId) && 'result' in input && isCommit(input.result);
   if (!('planId' in input) || typeof input.planId !== 'string' || !/^[a-f0-9-]{36}$/.test(input.planId)) return false;
-  if (input.operation === 'carry')
-    return (
-      'commits' in input &&
-      Array.isArray(input.commits) &&
-      input.commits.length > 0 &&
-      input.commits.length <= 30 &&
-      input.commits.every(isCommit)
-    );
   return input.operation === 'review' || input.operation === 'remove';
 }
 
@@ -77,20 +69,13 @@ export function branchFollowups(
   ): Promise<import('../src/contract.ts').DecoratedCheckout> {
     const plan = eligiblePlan(repo, path, snapshot);
     if (!plan || (plan.archive && (await readRef(run, path, `refs/heads/${plan.source}`).catch(() => undefined)) === null)) return snapshot;
-    const workspace =
-      plan.workspace &&
-      (await access(join(plan.workspace, '.git')).then(
-        () => plan.workspace,
-        () => undefined,
-      ));
-    return { ...snapshot, followup: { id: plan.id, source: plan.source, workspace } };
+    return { ...snapshot, followup: { id: plan.id, source: plan.source } };
   }
 
   async function unchangedClean(repo: LinkedRepo, path: string, expected: ActiveCheckout) {
     const { snapshot, target } = await statusAt(path, repo);
     if (!matchesIntent(snapshot, expected) || snapshot.dirty || snapshot.state === 'in-progress' || !target)
       throw conflict('The checkout changed or has local work. Review it in Git and try again.');
-    return { snapshot, target };
   }
 
   async function switchAndUpdate(
@@ -162,7 +147,7 @@ export function branchFollowups(
     ]);
     const fields = output.split('\0');
     const commits = [];
-    // Offer only a linear continuation of the recorded PR source.
+    // List only a linear continuation of the recorded PR source; Repo Pulse shows these commits and never applies them.
     let parent = plan.recordedSource;
     for (let index = 0; index + 2 < fields.length; index += 3) {
       // The loop bound leaves three fields, so the defaults never apply.
@@ -172,7 +157,7 @@ export function branchFollowups(
       parent = id;
     }
     if (parent !== tip || commits.length > 30) return { kind: 'local-followup', canRemove };
-    return { kind: 'local-followup', canRemove, commits, branch: `repo-pulse/follow-up-${plan.id.slice(0, 12)}` };
+    return { kind: 'local-followup', canRemove, commits };
   }
 
   async function remove(path: string, plan: Followup & { archive: string }, ref: string) {
@@ -200,109 +185,29 @@ export function branchFollowups(
     const details = await review(path, plan, snapshot);
     if (action.operation === 'review') return { review: details };
     const ref = `refs/heads/${plan.source}`;
-    const currentTarget = await unchangedClean(repo, path, snapshot);
-
-    if (action.operation === 'remove') {
-      if (!details.canRemove) throw conflict('The old branch cannot be removed from this checkout. Review it in Git.');
-      const archive = plan.archive ?? `refs/repo-pulse/archive/${plan.id}`;
-      if (await isSymbolicRef(run, path, archive)) throw conflict('The recovery reference is symbolic. Review it in Git.');
-      const saved = await readRef(run, path, archive);
-      if (saved && saved !== plan.sourceHead) throw conflict('The recovery reference changed. Review the local branches in Git.');
-      if (!saved)
-        await run(path, [
-          '-c',
-          `core.hooksPath=${hooks}`,
-          'update-ref',
-          '--no-deref',
-          '--create-reflog',
-          '-m',
-          `Archive local branch ${plan.source}`,
-          archive,
-          plan.sourceHead,
-          '0'.repeat(plan.sourceHead.length),
-        ]);
-      const archived = { ...plan, archive };
-      followups.save(repo.id, archived);
-      await remove(path, archived, ref);
-      return { message: `Removed local branch ${plan.source}.` };
-    }
-
-    if (action.operation !== 'carry' || !details.branch || currentTarget.snapshot.state !== 'current' || !snapshot.head) {
-      throw conflict('Check that the target is up to date and review the available commits first.');
-    }
-    const selected = new Set(action.commits);
-    const commits = details.commits?.filter(commit => selected.has(commit.id)) ?? [];
-    if (
-      selected.size !== action.commits.length ||
-      commits.length !== selected.size ||
-      !commits.length ||
-      (await readRef(run, path, ref)) !== plan.sourceHead
-    )
-      throw conflict('The selected commits or old branch changed. Review the branch again.');
-    const branch = details.branch;
-    const workspace = await mkdtemp(join(dirname(path), '.repo-pulse-follow-up-'));
-    try {
+    await unchangedClean(repo, path, snapshot);
+    if (!details.canRemove) throw conflict('The old branch cannot be removed from this checkout. Review it in Git.');
+    const archive = plan.archive ?? `refs/repo-pulse/archive/${plan.id}`;
+    if (await isSymbolicRef(run, path, archive)) throw conflict('The recovery reference is symbolic. Review it in Git.');
+    const saved = await readRef(run, path, archive);
+    if (saved && saved !== plan.sourceHead) throw conflict('The recovery reference changed. Review the local branches in Git.');
+    if (!saved)
       await run(path, [
         '-c',
         `core.hooksPath=${hooks}`,
-        '-c',
-        'submodule.recurse=false',
-        'worktree',
-        'add',
-        '--no-track',
-        '-b',
-        branch,
-        workspace,
-        snapshot.head,
+        'update-ref',
+        '--no-deref',
+        '--create-reflog',
+        '-m',
+        `Archive local branch ${plan.source}`,
+        archive,
+        plan.sourceHead,
+        '0'.repeat(plan.sourceHead.length),
       ]);
-    } catch {
-      await rmdir(workspace).catch(() => {});
-      throw conflict('Git could not create the follow-up worktree. Check the checkout and branch name in Git.');
-    }
-    followups.save(repo.id, { ...plan, workspace });
-    try {
-      await run(workspace, [
-        '-c',
-        `core.hooksPath=${hooks}`,
-        '-c',
-        'rerere.enabled=false',
-        '-c',
-        'submodule.recurse=false',
-        'cherry-pick',
-        '--no-gpg-sign',
-        ...commits.map(commit => commit.id),
-      ]);
-    } catch {
-      const operation = await statusAt(workspace, repo).catch(() => null);
-      const guidance =
-        operation?.snapshot.state === 'in-progress'
-          ? 'Continue or abort the cherry-pick in this worktree'
-          : 'Review the Git status and commit configuration in this worktree';
-      return { message: `Git could not finish applying the selected commits on ${branch}.`, nextStep: `${guidance}: ${workspace}` };
-    }
-    const applied = `Applied ${commits.length} selected ${commits.length === 1 ? 'commit' : 'commits'} on ${branch}.`;
-    try {
-      await run(path, ['-c', `core.hooksPath=${hooks}`, 'worktree', 'remove', '--', workspace]);
-      followups.save(repo.id, { ...plan, workspace: undefined });
-    } catch {
-      return { message: applied, nextStep: `The branch is checked out in this worktree: ${workspace}` };
-    }
-    try {
-      await unchangedClean(repo, path, snapshot);
-      await run(path, [
-        '-c',
-        `core.hooksPath=${hooks}`,
-        'switch',
-        '--no-guess',
-        '--no-overwrite-ignore',
-        '--no-recurse-submodules',
-        '--',
-        branch,
-      ]);
-      return { message: applied };
-    } catch {
-      return { message: applied, nextStep: `Switch to ${branch} in Git when this checkout is ready.` };
-    }
+    const archived = { ...plan, archive };
+    followups.save(repo.id, archived);
+    await remove(path, archived, ref);
+    return { message: `Removed local branch ${plan.source}.` };
   }
 
   return { decorate, act };
