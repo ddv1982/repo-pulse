@@ -484,6 +484,7 @@ test('graph labels offer a switch only where the branch switch would accept it',
 
 test('a saved filter keeps its repository across a reload, even when the Activity scope already showed it', () => {
   const stored = new Map<string, string>();
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
   Object.defineProperty(globalThis, 'sessionStorage', {
     configurable: true,
     value: { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => stored.set(key, value) },
@@ -517,6 +518,7 @@ test('a saved filter keeps its repository across a reload, even when the Activit
     assert.equal(reloaded.savedFilters.selectedId(), 'beta-merges');
     assert.equal(reloaded.savedFilters.modified(filter.filters, reloaded.savedFilters.current()), false);
   } finally {
-    Reflect.deleteProperty(globalThis, 'sessionStorage');
+    if (original) Object.defineProperty(globalThis, 'sessionStorage', original);
+    else Reflect.deleteProperty(globalThis, 'sessionStorage');
   }
 });
