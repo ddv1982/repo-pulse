@@ -276,12 +276,26 @@ window.addEventListener('focus', () => {
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) void load();
 });
-window.matchMedia(WIDE_LAYOUT).addEventListener('change', () => {
+// A Filters button that widening hid while it had focus. The browser may move focus to the page before the breakpoint
+// change below runs, so the render cannot see that the button had it.
+let hiddenFilters = '';
+document.addEventListener('focusout', event => {
+  const target = event.target;
+  hiddenFilters = target instanceof HTMLElement && target.matches('.filters-toggle') && !target.checkVisibility() ? target.id : '';
+});
+document.addEventListener('focusin', () => {
+  hiddenFilters = '';
+});
+window.matchMedia(WIDE_LAYOUT).addEventListener('change', event => {
+  const lost = hiddenFilters;
+  hiddenFilters = '';
   // The filter bar changes layout, so an open toolbar menu closes and focus returns to its toggle. Other pages keep
   // their menus: the Repositories picker stays open and tracked.
   if (!isActivity(ui.route) && ui.route !== 'graph') return;
   ui.openMenu = '';
   renderPage();
+  if (event.matches && lost && (document.activeElement === document.body || !document.activeElement))
+    replacementFocus(lost)?.focus({ preventScroll: true });
 });
 navigation.initialize();
 await load({ force: true });
