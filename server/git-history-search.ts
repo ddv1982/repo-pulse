@@ -18,8 +18,8 @@ const READ_BUDGET_MS = 1000;
  */
 const CHUNK_SIZE = 2000;
 const MAX_CHUNK = 16_000;
-/** Output allowed per commit of a read; a read over it is read again in halves. */
-const BUFFER_PER_COMMIT = 16 * 1024;
+/** Output allowed for a read of `CHUNK_SIZE` commits, and in proportion for larger ones; a read over it is read again in halves. */
+const CHUNK_BUFFER = 32 * 1024 * 1024;
 
 type Entry = GraphCommit & { lower: string; folded: string; tag: boolean; branch: boolean };
 /** `narrow` keeps an index to reads of `CHUNK_SIZE` once a larger read could not keep every message body. */
@@ -183,18 +183,19 @@ export function createHistorySearch(run: GitRunner) {
       let bodiesMissing = false;
       const read = () => index.commits.length + staged.length;
       let readAny = false;
+      let narrow = index.narrow;
       while (!complete && found <= limit && read() < SEARCH_COMMIT_LIMIT && Date.now() < deadline) {
-        const size = index.narrow ? CHUNK_SIZE : Math.max(CHUNK_SIZE, Math.min(read(), MAX_CHUNK));
+        const size = narrow ? CHUNK_SIZE : Math.max(CHUNK_SIZE, Math.min(read(), MAX_CHUNK));
         const count = Math.min(size, SEARCH_COMMIT_LIMIT - read());
-        const { commits, more } = await readCommits(git, tips, read(), count, count * BUFFER_PER_COMMIT, signal);
+        const { commits, more } = await readCommits(git, tips, read(), count, Math.ceil((CHUNK_BUFFER * count) / CHUNK_SIZE), signal);
+        readAny = true;
         const missing = commits.some(commit => commit.body === undefined);
         // A larger read shares one allowance for message text, so long messages could cost the bodies of short ones
         // after them; that range is read again in reads of CHUNK_SIZE, each with its own allowance.
         if (missing && count > CHUNK_SIZE) {
-          index.narrow = true;
+          narrow = true;
           continue;
         }
-        readAny = true;
         // A commit whose own message exceeds Git's output limit is read without its body.
         if (missing) bodiesMissing = true;
         for (const commit of commits) {
@@ -215,6 +216,7 @@ export function createHistorySearch(run: GitRunner) {
       index.commits.push(...staged);
       index.complete = complete;
       if (bodiesMissing) index.bodiesMissing = true;
+      if (narrow) index.narrow = true;
     };
     // One request extends an index at a time; a second waits and then reads what the first added.
     const work = index.busy.then(extend, extend);
