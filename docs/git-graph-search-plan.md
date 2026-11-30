@@ -1,10 +1,17 @@
 # Git Graph search: findings and phased plan
 
-Investigated 2026-11-30 at `d4c7b2d`. The implementation covers all four phases below.
+Investigated 2026-11-30 at `d4c7b2d`; the first implementation shipped in PR #161.
 
-**Implementation decisions.** The default scope covers the checkout, upstream and base. **History → Include all local branches** adds local branch tips. Search uses the available local Git history and keeps graph order and ancestry visible. Message bodies and mailmap-aware author emails are searchable. Matches in those fields explain themselves with an excerpt or address. If Git exceeds its output limit for a page, search still covers the subjects and authors and reports the missing body coverage.
+## Update: Activity search parity (replaces earlier decisions)
 
-**Older history.** Each click checks up to four additional pages of 50 commits. Readers can stop the current batch or continue from the last completed page. On a local 5,001-commit fixture, the app loaded a 200-row batch in about 330 ms and processed a query edit in about 11 ms with 250 rows loaded. The measurements cover one machine and one fixture.
+Git Graph search now works like the Activity feed, which is the reference and is unchanged:
+
+- **Same search language.** Commas separate terms, and any term may match. A term matches as typed, including its spaces, ignoring case and Latin accents. `| people:Jo Dij` filters by author name with Activity's word-prefix matching. Quoting the whole search keeps a literal `people:` searchable. Terms match the SHA, subject, message body, author, author email and ref labels.
+- **Only matching commits are shown.** Each match connects to its nearest matching ancestors. A line that passes hidden commits is dashed, and the status says so. Clearing the search restores the full graph.
+- **The server searches local history automatically.** Search starts 250 ms after typing stops, as in Activity. The server keeps an index of the checkout's history per scope and snapshot and reads more history only as a search needs it, up to 100,000 commits and about one second per request. The browser asks again until it has 50 matches or has searched everything. **Stop search**, **Continue search** and **Load more matches** replace **Search older history**. A changed checkout is reported instead of mixing results from two snapshots.
+- On a generated 20,000-commit history, a search with no match took about 0.6 s the first time and about 15 ms once indexed.
+
+The rules below that keep every row visible, require Enter to move between matches, or load older history only on request are replaced by this section. The investigation that follows describes the state before PR #161.
 
 ## What we found before the change
 

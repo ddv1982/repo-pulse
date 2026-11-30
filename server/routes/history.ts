@@ -1,4 +1,5 @@
 import { conflict, invalid, notInDemo } from '../errors.ts';
+import { PEOPLE_LIMIT_MESSAGE, parseSearchTerms, peopleNames } from '../../src/search-terms.ts';
 import { NOT_IN_DEMO } from '../demo.ts';
 import { withCommitActivity } from '../git-history.ts';
 import type { Handlers } from '../http.ts';
@@ -30,6 +31,29 @@ export function historyRoutes({ store, historyImporter, checkoutGit, reset }: Ap
         store.commitActivity(
           repo.id,
           page.commits.map(commit => commit.id),
+        ),
+      );
+    },
+    'GET /api/repos/:id/graph/search': async ({ params: { id }, query }) => {
+      const repo = store.getEnabledRepo(id);
+      const search = query.get('search') ?? '';
+      if (search.length > 300) throw invalid('Enter up to 300 characters in Git Graph search.');
+      const names = peopleNames(query.get('people') ?? '');
+      if (!names) throw invalid(PEOPLE_LIMIT_MESSAGE);
+      const limit = Number(query.get('limit') || 50);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw invalid('Choose a result count from 1 to 1000.');
+      const snapshot = query.get('snapshot') ?? '';
+      if (snapshot && !/^[0-9a-f]{64}$/.test(snapshot)) throw invalid('Invalid Git history snapshot.');
+      const result = await checkoutGit.searchHistory(
+        repo,
+        { needles: parseSearchTerms(search), names },
+        { scope: graphScope(query), limit, ...(snapshot ? { snapshot } : {}), branches: store.listBranches(repo) },
+      );
+      return withCommitActivity(
+        result,
+        store.commitActivity(
+          repo.id,
+          result.commits.map(commit => commit.id),
         ),
       );
     },

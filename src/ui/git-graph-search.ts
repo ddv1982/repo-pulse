@@ -1,48 +1,10 @@
 import type { GitHistoryPage } from '../contract.ts';
-import { foldSearchText, peopleNames, PEOPLE_LIMIT_MESSAGE } from '../search-terms.ts';
+import { foldSearchText, parseSearchTerms, peopleNames, PEOPLE_LIMIT_MESSAGE } from '../search-terms.ts';
+import { splitActivitySearch } from './activity-search.ts';
 
 export type Range = readonly [start: number, end: number];
-type Field = 'subject' | 'author' | 'email' | 'body' | 'sha' | 'head' | `ref:${string}`;
-type Hits = Map<Field, Range[]>;
-export type GraphMatches = { rows: Map<string, Hits>; error: string };
-
-function parse(text: string) {
-  const alternatives: string[][] = [[]];
-  let people = '';
-  let error = '';
-  const input = text.trim();
-  // A quoted phrase can include punctuation, commas or the literal people marker.
-  const tokens = /"(?:[^"\\]|\\.)*"|\|\s*people:|[\s,]+|[^\s,"]+?(?=\|\s*people:|[\s,"]|$)|"/giu;
-  for (const { 0: token, index } of input.matchAll(tokens)) {
-    const rest = input.slice(index);
-    const marker = /^(?:\|\s*)?people:/i.exec(rest);
-    if (marker && (index === 0 || token.startsWith('|'))) {
-      people = rest.slice(marker[0].length).trim();
-      if (!people) error = 'Enter an author after people:.';
-      break;
-    }
-    if (/^[\s,]+$/u.test(token)) {
-      if (token.includes(',')) alternatives.push([]);
-    } else if (token === '"') {
-      error = 'Close the quotation mark to search for a phrase.';
-      break;
-    } else if (token.startsWith('"')) {
-      const phrase = token
-        .slice(1, -1)
-        .replace(/\\(["\\])/gu, '$1')
-        .trim();
-      if (phrase) alternatives.at(-1)?.push(phrase);
-    } else {
-      alternatives.at(-1)?.push(token);
-    }
-  }
-  const names = peopleNames(people);
-  return {
-    alternatives: alternatives.filter(group => group.length),
-    names,
-    error: names ? error : PEOPLE_LIMIT_MESSAGE,
-  };
-}
+type Field = 'subject' | 'author' | 'email' | 'body' | 'sha' | `ref:${string}`;
+export type Hits = Map<Field, Range[]>;
 
 const graphemes = new Intl.Segmenter();
 
@@ -91,70 +53,41 @@ function add(hits: Hits, field: Field, ranges: Range[]) {
   if (ranges.length) hits.set(field, [...(hits.get(field) ?? []), ...ranges]);
 }
 
-function matchAuthors(commit: GitHistoryPage['commits'][number], names: string[], hits: Hits) {
-  if (!names.length) return true;
-  const name = names.flatMap(term => nameRanges(commit.author, term));
-  if (name.length) {
-    add(hits, 'author', name);
-    return true;
-  }
-  const email = names.flatMap(term => {
-    const range = substring(commit.authorEmail ?? '', term, foldSearchText(term));
-    return range ? [range] : [];
-  });
-  add(hits, 'email', email);
-  return email.length > 0;
+/**
+ * A Git Graph search, read with Activity's rules: the text before ` | people:` holds terms separated by commas, any of
+ * which may match; the names after it must match the author. Null when the box is empty.
+ */
+export function parseGraphSearch(value: string) {
+  const { search, people } = splitActivitySearch(value);
+  const needles = parseSearchTerms(search);
+  const names = peopleNames(people);
+  if (!names) return { search, people, needles, names: [], error: PEOPLE_LIMIT_MESSAGE };
+  if (!needles.length && !names.length) return null;
+  return { search, people, needles, names, error: search.length > 300 ? 'Enter up to 300 characters in Git Graph search.' : '' };
 }
 
-export const searchableBody = (body: string | undefined) => body?.trim().replace(/\s+/gu, ' ') ?? '';
-
-function matchText(commit: GitHistoryPage['commits'][number], head: string, terms: string[]) {
+/** Where each search term and name appears in a commit's fields, so the row can mark them. */
+export function graphHighlights(commit: GitHistoryPage['commits'][number], needles: string[], names: string[]): Hits {
+  const hits: Hits = new Map();
   const fields: [Field, string][] = [
+    ['sha', commit.id],
     ['subject', commit.subject],
     ['author', commit.author],
+    ['email', commit.authorEmail ?? ''],
+    ['body', commit.body ?? ''],
     ...commit.refs.map((ref): [Field, string] => [`ref:${ref.fullName}`, ref.label]),
   ];
-  if (commit.id === head) fields.push(['head', 'HEAD']);
-  const hits: Hits = new Map();
-  let message: string | undefined;
-  for (const term of terms) {
-    let found = false;
-    const folded = foldSearchText(term);
+  for (const needle of needles) {
+    const folded = foldSearchText(needle);
     for (const [field, value] of fields) {
-      const range = substring(value, term, folded);
-      if (!range) continue;
-      add(hits, field, [range]);
-      found = true;
+      const range = substring(value, needle, folded);
+      if (range) add(hits, field, [range]);
     }
-    if (commit.id.startsWith(term.toLowerCase())) {
-      add(hits, 'sha', [[0, term.length]]);
-      found = true;
-    }
-    if (found) continue;
-    const email = substring(commit.authorEmail ?? '', term, folded);
-    const body = substring((message ??= searchableBody(commit.body)), term, folded);
-    if (!email && !body) return null;
-    if (email) add(hits, 'email', [email]);
-    if (body) add(hits, 'body', [body]);
   }
+  add(
+    hits,
+    'author',
+    names.flatMap(name => nameRanges(commit.author, name)),
+  );
   return hits;
-}
-
-export function searchGraph(page: GitHistoryPage | null, query: string): GraphMatches | null {
-  const { alternatives, names, error } = parse(query);
-  const rows: GraphMatches['rows'] = new Map();
-  if (error || !names) return { rows, error };
-  if (!alternatives.length && !names.length) return null;
-  for (const commit of page?.commits ?? []) {
-    const hits: Hits = new Map();
-    if (!matchAuthors(commit, names, hits)) continue;
-    const groups = alternatives.flatMap(terms => {
-      const group = matchText(commit, page?.head ?? '', terms);
-      return group ? [group] : [];
-    });
-    if (alternatives.length && !groups.length) continue;
-    for (const group of groups) for (const [field, ranges] of group) add(hits, field, ranges);
-    rows.set(commit.id, hits);
-  }
-  return { rows, error: '' };
 }
