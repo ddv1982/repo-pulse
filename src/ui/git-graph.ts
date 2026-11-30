@@ -1,12 +1,11 @@
-import type { GitHistoryActivity, GitHistoryPage, GraphRef, Repository } from '../contract.ts';
+import type { GitGraphScope, GitHistoryActivity, GitHistoryPage, GraphRef, Repository } from '../contract.ts';
 import { layoutGitGraph } from '../git-graph.ts';
 import { statusLabel, statusTone } from '../activity-text.ts';
-import { foldSearchText, matchesPersonName, parsePeople, parseSearchTerms } from '../search-terms.ts';
-import { splitActivitySearch } from './activity-search.ts';
+import { searchableBody, searchGraph, type GraphMatches, type Range } from './git-graph-search.ts';
 import { ciTime, emptyHtml, fullDateTime, html } from './format.ts';
 import { canSwitch, renderCheckoutBar } from './checkout-render.ts';
 import type { CheckoutSnapshot } from './checkout.ts';
-import { renderSearchHelp, renderSearchInput } from './search-field.ts';
+import { renderSearchInput } from './search-field.ts';
 import { all, checked } from './dom.ts';
 import type { Actions } from './actions.ts';
 import { action } from './actions.ts';
@@ -18,35 +17,49 @@ type State = {
   loading: boolean;
   error: string;
   changed?: boolean;
+  scanning?: boolean;
 };
 
 type Options = {
-  read: (id: string, cursor: string | null) => Promise<GitHistoryPage>;
+  read: (id: string, cursor: string | null, signal: AbortSignal) => Promise<GitHistoryPage>;
   render: () => void;
 };
 
 export function createGitGraph({ read, render }: Options) {
   const empty: State = { repoId: '', path: undefined, page: null, loading: false, error: '' };
   let state = empty;
+  let reading: AbortController | undefined;
 
-  async function load(cursor: string | null, reportPending = true) {
+  async function load(cursor: string | null, reportPending = true, pages = 1) {
     if (!state.repoId || (cursor && (state.loading || state.changed))) return;
-    const pending = { ...state, page: cursor ? state.page : null, loading: true, error: '', changed: false };
+    reading?.abort();
+    const controller = new AbortController();
+    reading = controller;
+    const scanning = pages > 1;
+    let pending = { ...state, page: cursor ? state.page : null, loading: true, error: '', changed: false, scanning };
     state = pending;
     if (reportPending) render();
     try {
-      const result = await read(pending.repoId, cursor);
-      if (state !== pending) return;
-      state = {
-        ...pending,
-        page: cursor && pending.page ? { ...result, commits: [...pending.page.commits, ...result.commits] } : result,
-        loading: false,
-      };
+      for (let i = 0; i < pages; i++) {
+        const result = await read(pending.repoId, cursor, controller.signal);
+        if (state !== pending) return;
+        const page = cursor && pending.page ? { ...result, commits: [...pending.page.commits, ...result.commits] } : result;
+        cursor = page.nextCursor;
+        const loading = Boolean(cursor && i + 1 < pages);
+        pending = { ...pending, page, loading, scanning: scanning && loading };
+        state = pending;
+        render();
+        if (!loading || state !== pending) return;
+      }
     } catch (error) {
       if (state !== pending) return;
-      state = { ...pending, loading: false, error: error instanceof Error ? error.message : 'Could not load Git history.' };
+      const changed = error instanceof Error && 'code' in error && error.code === 'GRAPH_CHANGED';
+      const message = error instanceof Error ? error.message : 'Could not load Git history.';
+      state = { ...pending, loading: false, scanning: false, changed, error: changed ? '' : message };
+      render();
+    } finally {
+      if (reading === controller) reading = undefined;
     }
-    render();
   }
 
   return {
@@ -56,21 +69,33 @@ export function createGitGraph({ read, render }: Options) {
     /** @returns whether the shown repository or its checkout changed */
     select(repo: Repository | undefined) {
       if (state.repoId === (repo?.id ?? '') && state.path === repo?.localPath) return false;
+      reading?.abort();
       state = { repoId: repo?.id ?? '', path: repo?.localPath, page: null, loading: false, error: '' };
       if (repo?.localPath) void load(null, false);
       return true;
     },
     reset() {
+      reading?.abort();
       state = empty;
     },
     markChanged(snapshot: string) {
       if (state.page?.snapshot !== snapshot || state.changed) return;
-      state = { ...state, loading: false, changed: true, error: '' };
+      reading?.abort();
+      state = { ...state, loading: false, scanning: false, changed: true, error: '' };
       render();
     },
     reload: () => load(null),
     more: () => {
       if (state.page?.nextCursor) return load(state.page.nextCursor);
+    },
+    searchOlder: () => {
+      if (state.page?.nextCursor) return load(state.page.nextCursor, true, 4);
+    },
+    stopSearch() {
+      if (!state.scanning) return false;
+      reading?.abort();
+      state = { ...state, loading: false, scanning: false };
+      return true;
     },
   };
 }
@@ -117,8 +142,14 @@ export function createGraphController({
   /** Runs before a repository the reader picked replaces the shown one. */
   onRepositoryChoice: () => void;
 }) {
+  let graphScope: GitGraphScope = 'checkout';
   const history = createGitGraph({
-    read: (id, cursor) => request('GET /api/repos/:id/graph', { params: { id }, query: { cursor: cursor || undefined } }),
+    read: (id, cursor, signal) =>
+      request('GET /api/repos/:id/graph', {
+        params: { id },
+        query: { cursor: cursor || undefined, scope: graphScope === 'local' ? graphScope : undefined },
+        signal,
+      }),
     render: () => {
       if (isActive()) render();
     },
@@ -146,7 +177,9 @@ export function createGraphController({
 
   /** Loads the history of the repository the page shows, when that is not the one loaded; returns whether it changed. */
   function sync() {
-    return history.select(selection().repo);
+    const changed = history.select(selection().repo);
+    if (changed) match = '';
+    return changed;
   }
 
   /** Checks whether the checkout moved under the loaded history; after a Git action, reloads it instead. */
@@ -163,7 +196,7 @@ export function createGraphController({
     probing = current;
     let matches = false;
     try {
-      const { snapshot } = await request('GET /api/repos/:id/graph/snapshot', { params: { id: repoId } });
+      const { snapshot } = await request('GET /api/repos/:id/graph/snapshot', { params: { id: repoId }, query: { scope: graphScope } });
       matches = snapshot === current.snapshot;
     } catch {
       // A checkout can disappear or become unreadable after the history loaded.
@@ -180,10 +213,6 @@ export function createGraphController({
     }
   }
 
-  function matchIds() {
-    return searchMatches(history.state.page, query)?.ids ?? [];
-  }
-
   /** The reader picked a repository: show its history from the top. */
   function selectRepository(id: string) {
     back = undefined;
@@ -194,13 +223,14 @@ export function createGraphController({
   }
 
   function search(value: string) {
+    history.stopSearch();
     query = value;
     match = '';
     render();
   }
 
   function moveMatch(step: 1 | -1) {
-    const ids = matchIds();
+    const ids = [...(searchGraph(history.state.page, query)?.rows.keys() ?? [])];
     if (!ids.length) return;
     const current = ids.indexOf(match);
     const index = current < 0 ? (step === 1 ? 0 : ids.length - 1) : (current + step + ids.length) % ids.length;
@@ -231,6 +261,12 @@ export function createGraphController({
     const link = event.target instanceof Element ? checked(event.target.closest('.graph-link'), HTMLAnchorElement, '.graph-link') : null;
     if (isActive() && link && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) followLink(link);
   });
+  page.addEventListener('keydown', event => {
+    if (!isActive() || event.key !== 'Enter' || event.isComposing || !(event.target instanceof HTMLInputElement)) return;
+    if (event.target.id !== 'graph-search') return;
+    event.preventDefault();
+    moveMatch(event.shiftKey ? -1 : 1);
+  });
 
   return {
     selection,
@@ -239,7 +275,7 @@ export function createGraphController({
     },
     render() {
       const { repos, repo } = selection();
-      return renderGitGraph(repos, repo, history.state, query, match, repo ? checkout(repo.id) : undefined);
+      return renderGitGraph(repos, repo, history.state, query, match, repo ? checkout(repo.id) : undefined, graphScope);
     },
     /**
      * Shows the graph. Coming back from a detail a graph link opened, while the history and Activity are unchanged,
@@ -278,6 +314,7 @@ export function createGraphController({
     },
     /** A navigation to a page other than the graph. A detail opened from a graph link can go back to it. */
     leave(previous: import('./navigation.ts').Route, destination: Exclude<import('./navigation.ts').Route, 'graph'>) {
+      history.stopSearch();
       detailOrigin = previous === 'graph' && destination === 'event' && back ? location.hash : '';
     },
     /** Whether Back on the shown detail returns to the graph that opened it. */
@@ -313,10 +350,23 @@ export function createGraphController({
         void history.more();
       },
       'clear-graph-search': () => search(''),
+      'search-older-graph': () => {
+        void history.searchOlder();
+      },
+      'stop-graph-search': () => {
+        if (history.stopSearch()) render();
+      },
       'previous-graph-match': () => moveMatch(-1),
       'next-graph-match': () => moveMatch(1),
       'search-graph': element => {
         if (element instanceof HTMLInputElement) search(element.value);
+      },
+      'choose-graph-scope': element => {
+        if (!(element instanceof HTMLSelectElement)) return;
+        graphScope = element.value === 'local' ? 'local' : 'checkout';
+        back = undefined;
+        match = '';
+        void history.reload();
       },
       'choose-graph-repo': element => {
         if (!(element instanceof HTMLSelectElement)) return;
@@ -328,9 +378,12 @@ export function createGraphController({
       | 'reload-graph'
       | 'more-graph'
       | 'clear-graph-search'
+      | 'search-older-graph'
+      | 'stop-graph-search'
       | 'previous-graph-match'
       | 'next-graph-match'
       | 'search-graph'
+      | 'choose-graph-scope'
       | 'choose-graph-repo'
     >,
   };
@@ -353,60 +406,81 @@ function graphActivity(item: GitHistoryActivity) {
   return html`<a class="graph-link chip status-chip ${tone}" href="#event/${encodeURIComponent(item.id)}" title="${item.kind === 'build' ? `${item.title} · ${fullDateTime(item.time)}` : item.title}">${item.kind === 'build' ? 'CI' : 'PR'} · ${statusLabel(item.status)}${date === emptyHtml ? emptyHtml : html` · ${date}`}</a>`;
 }
 
-function searchMatches(page: GitHistoryPage | null, query: string) {
-  const { search, people } = splitActivitySearch(query);
-  const terms = parseSearchTerms(search);
-  const foldedTerms = terms.map(foldSearchText);
-  let names: string[];
-  try {
-    names = parsePeople(people);
-  } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error), ids: [] };
-  }
-  if (!terms.length && !names.length) return null;
-  const ids = (page?.commits ?? [])
-    .filter(commit => {
-      if (names.length && !matchesPersonName(commit.author, names)) return false;
-      if (!terms.length) return true;
-      const refs = commit.refs.map(ref => ref.label);
-      const fields = [commit.subject, commit.author, ...refs, ...(commit.id === page?.head ? ['HEAD'] : [])].map(field =>
-        field.toLowerCase(),
-      );
-      if (terms.some(term => commit.id.startsWith(term) || fields.some(field => field.includes(term)))) return true;
-      return fields.map(foldSearchText).some(field => foldedTerms.some(term => field.includes(term)));
-    })
-    .map(commit => commit.id);
-  return { error: '', ids };
+function graphSearchStatus({ page, scanning }: State, matches: GraphMatches | null, status: string, scope: GitGraphScope) {
+  const incomplete = page?.commits.some(commit => commit.body === undefined);
+  const commits = page?.commits.length ?? 0;
+  return html`<div role="status" class="help graph-match-status">${
+    matches?.error ||
+    (page
+      ? html`
+      ${matches ? `${status} · ` : ''}${commits} ${commits === 1 ? 'commit' : 'commits'} ${matches ? 'searched' : 'loaded'}
+      · ${scope === 'local' ? 'Checkout and all local branches' : 'Checkout, upstream and base'}
+      ${scanning ? ' · Searching older commits…' : page.nextCursor ? (matches ? ' · Older commits not searched' : ' · More history available') : matches ? ' · End of available history' : ''}
+      ${page.shallow ? ' · Shallow checkout' : ''}
+      ${matches && incomplete ? ' · Some message bodies could not be searched' : ''}
+    `
+      : emptyHtml)
+  }</div>`;
 }
 
-function graphSearch(page: GitHistoryPage | null, query: string, matches: ReturnType<typeof searchMatches>, current: string) {
-  const count = matches?.ids.length ?? 0;
-  const position = matches?.ids.indexOf(current) ?? -1;
+function graphSearch(state: State, query: string, matches: GraphMatches | null, current: string, scope: GitGraphScope) {
+  const { page, scanning, loading, changed, error } = state;
+  const ids = [...(matches?.rows.keys() ?? [])];
+  const position = ids.indexOf(current);
+  const count = ids.length;
+  const status =
+    position >= 0 ? `Match ${position + 1} of ${count}` : count ? `${count} ${count === 1 ? 'match' : 'matches'}` : 'No matches';
   return html`<div class="graph-search">
     <div class="toolbar">
-      ${renderSearchInput('graph-search', 'Search commits', 'Search commit, ref or author…', query, 'search-graph')}
+      ${renderSearchInput('graph-search', 'Search commits', 'Search message, author, ref or SHA…', query, 'search-graph')}
+    </div>
+    <p class="help search-help" id="graph-search-help"><code>people:Jo Dij</code> searches authors by name or email. Combine with text as <code>login | people:Jo Dij</code>. Use quotes for a phrase and commas for alternatives. Enter or Shift+Enter moves between matches.</p>
+    ${
+      query
+        ? html`<div class="filter-actions">
+      <button type="button" class="btn" id="graph-clear-search" ${action('clear-graph-search')}>Clear search</button>
       ${
-        query
-          ? html`<div class="filter-actions">
-        <button type="button" class="btn" id="graph-clear-search" ${action('clear-graph-search')}>Clear search</button>
-        ${
-          count
-            ? html`<button type="button" class="btn" id="graph-previous-match" ${action('previous-graph-match')}>Previous match</button>
-          <button type="button" class="btn" id="graph-next-match" ${action('next-graph-match')}>Next match</button>`
-            : emptyHtml
-        }
-      </div>`
+        count
+          ? html`<button type="button" class="btn" id="graph-previous-match" ${action('previous-graph-match')}>Previous match</button>
+        <button type="button" class="btn" id="graph-next-match" ${action('next-graph-match')}>Next match</button>`
           : emptyHtml
       }
-    </div>
-    ${renderSearchHelp('graph-search', 'commit authors only')}
-    <div role="status" class="help graph-match-status">${
-      matches?.error ||
-      (matches && page
-        ? html`${position >= 0 ? `Match ${position + 1} of ${count} · ` : ''}${count} ${count === 1 ? 'match' : 'matches'} in ${page.commits.length} loaded commit${page.commits.length === 1 ? '' : 's'}${page.nextCursor ? ' · Load more to search older commits' : ''}`
-        : emptyHtml)
-    }</div>
+      ${
+        page?.nextCursor && matches && !matches.error && !changed && (!loading || scanning)
+          ? html`<button type="button" class="btn" id="graph-search-older" ${action(scanning ? 'stop-graph-search' : 'search-older-graph')}>${scanning ? 'Stop search' : error ? 'Retry older history' : 'Search older history'}</button>`
+          : emptyHtml
+      }
+    </div>`
+        : emptyHtml
+    }
+    ${graphSearchStatus(state, matches, status, scope)}
   </div>`;
+}
+
+/** The matcher returns offsets in the original field, so its text still goes through SafeHtml escaping. */
+function highlight(text: string, ranges: Range[] | undefined) {
+  if (!ranges?.length) return text;
+  const parts = [];
+  let end = 0;
+  const sorted = ranges.slice().sort(([a], [b]) => a - b);
+  for (const [start, stop] of sorted) {
+    if (stop <= end || start >= text.length) continue;
+    parts.push(text.slice(end, start), html`<mark>${text.slice(Math.max(start, end), stop)}</mark>`);
+    end = stop;
+  }
+  return html`${parts}${text.slice(end)}`;
+}
+
+function messageExcerpt(body: string | undefined, ranges: Range[] | undefined) {
+  if (!ranges?.length) return emptyHtml;
+  const text = searchableBody(body);
+  const first = Math.min(...ranges.map(([start]) => start));
+  const start = Math.max(0, first - 48);
+  const end = Math.min(text.length, start + 180);
+  return html`<span class="graph-match-detail"><span class="sr">Message body: </span>${start > 0 ? '…' : ''}${highlight(
+    text.slice(start, end),
+    ranges.filter(([, to]) => to > start).map(([from, to]) => [Math.max(0, from - start), to - start]),
+  )}${end < text.length ? '…' : ''}</span>`;
 }
 
 /** Where a branch label may switch the checkout: the shown repository and its checkout path, or none. */
@@ -416,22 +490,23 @@ type SwitchTarget = { repoId: string; path: string } | null;
  * A ref label. A watched branch the switch accepts is a button that asks to switch to it; the checked-out branch, its
  * upstream, tags and other refs are plain labels.
  */
-function graphRef(ref: GraphRef, page: GitHistoryPage, target: SwitchTarget) {
+function graphRef(ref: GraphRef, page: GitHistoryPage, target: SwitchTarget, ranges: Range[] | undefined) {
   const current = page.branch !== null && ref.fullName === `refs/heads/${page.branch}`;
   const tone = current ? ' graph-ref-current' : ref.fullName === page.upstreamRef ? ' graph-ref-upstream' : '';
   const kind = ref.kind === 'tag' ? html`<span class="sr">Tag </span>` : emptyHtml;
+  const label = highlight(ref.label, ranges);
   if (current)
-    return html`<span class="graph-ref${tone}" title="${ref.label} · checked out">${ref.label}<span class="sr"> (checked out)</span></span>`;
+    return html`<span class="graph-ref${tone}" title="${ref.label} · checked out">${label}<span class="sr"> (checked out)</span></span>`;
   if (!ref.branch || !target || ref.branch === page.branch)
-    return html`<span class="graph-ref graph-ref-${ref.kind}${tone}" title="${ref.label}">${kind}${ref.label}</span>`;
-  return html`<button type="button" class="graph-ref graph-ref-${ref.kind} graph-ref-switch${tone}" id="graph-ref-${ref.fullName}" title="Switch to ${ref.branch}" aria-label="Switch to ${ref.branch} (${ref.label})" ${action('switch-checkout-branch')} data-repo-id="${target.repoId}" data-branch="${ref.branch}" data-path="${target.path}">${ref.label}</button>`;
+    return html`<span class="graph-ref graph-ref-${ref.kind}${tone}" title="${ref.label}">${kind}${label}</span>`;
+  return html`<button type="button" class="graph-ref graph-ref-${ref.kind} graph-ref-switch${tone}" id="graph-ref-${ref.fullName}" title="Switch to ${ref.branch}" aria-label="Switch to ${ref.branch} (${ref.label})" ${action('switch-checkout-branch')} data-repo-id="${target.repoId}" data-branch="${ref.branch}" data-path="${target.path}">${label}</button>`;
 }
 
 /** Branch labels switch only while the loaded refs are current and the checkout can switch. */
 const switchTarget = (repo: Repository, changed: boolean | undefined, checkout: CheckoutSnapshot | undefined): SwitchTarget =>
   repo.localPath && !changed && canSwitch(checkout) ? { repoId: repo.id, path: repo.localPath } : null;
 
-function historyRows(page: GitHistoryPage, matches: Set<string>, currentMatch: string, target: SwitchTarget) {
+function historyRows(page: GitHistoryPage, matches: GraphMatches | null, currentMatch: string, target: SwitchTarget) {
   const graph = layoutGitGraph(page.commits);
   const width = laneX(graph.width);
   return html`<div class="graph-columns" aria-hidden="true"><span>Commit history</span><span>Refs and activity</span></div>
@@ -440,8 +515,9 @@ function historyRows(page: GitHistoryPage, matches: Set<string>, currentMatch: s
       if (!row) return emptyHtml;
       const current = commit.id === page.head;
       const merge = commit.parents.length > 1;
-      const match = matches.has(commit.id);
-      return html`<li class="graph-commit ${laneClass(row.color)}${merge ? ' graph-merge' : ''}${match ? ' graph-match' : ''}${match && currentMatch === commit.id ? ' graph-match-current' : ''}" id="commit-${commit.id}" ${current ? html`aria-current="true"` : emptyHtml}>
+      const match = matches?.rows.get(commit.id);
+      const active = match && currentMatch === commit.id;
+      return html`<li class="graph-commit ${laneClass(row.color)}${merge ? ' graph-merge' : ''}${match ? ' graph-match' : ''}${active ? ' graph-match-current' : ''}" id="commit-${commit.id}" ${current ? html`aria-current="true"` : emptyHtml}>
       <span class="graph-rail" aria-hidden="true">
         <svg class="graph-edges" width="${width}" height="36" viewBox="0 0 ${width} 36" preserveAspectRatio="none">
           ${row.through.map(edge => path(edge, 0, 36))}
@@ -451,15 +527,39 @@ function historyRows(page: GitHistoryPage, matches: Set<string>, currentMatch: s
         <svg class="graph-node" width="${width}" height="14"><circle class="${laneClass(row.color)} ${current || merge ? 'graph-ring' : ''}" cx="${laneX(row.slot)}" cy="7" r="${current ? 5 : 4}"/></svg>
       </span>
       <div class="graph-entry">
-        ${match ? html`<span class="sr">Search match: </span>` : emptyHtml}
-        <code class="graph-sha" title="${commit.id}">${commit.id.slice(0, 9)}</code>
-        <span class="graph-subject" title="${commit.subject}">${commit.subject || '(No commit message)'}</span>
-        <span class="graph-author" title="${commit.author}">${commit.author}</span>
-        <div class="graph-badges">${current ? html`<span class="graph-ref graph-ref-current">HEAD</span>` : emptyHtml}${commit.refs.map(ref => graphRef(ref, page, target))}${commit.activity.map(graphActivity)}</div>
+        ${match ? html`<span class="sr">${active ? 'Current search match: ' : 'Search match: '}</span>` : emptyHtml}
+        <code class="graph-sha" title="${commit.id}">${highlight(commit.id.slice(0, 9), match?.get('sha'))}</code>
+        <span class="graph-subject" title="${commit.subject}">${highlight(commit.subject || '(No commit message)', match?.get('subject'))}</span>
+        <span class="graph-author" title="${commit.author}">${highlight(commit.author, match?.get('author'))}</span>
+        <div class="graph-badges">${current ? html`<span class="graph-ref graph-ref-current">${highlight('HEAD', match?.get('head'))}</span>` : emptyHtml}${commit.refs.map(ref => graphRef(ref, page, target, match?.get(`ref:${ref.fullName}`)))}${commit.activity.map(graphActivity)}</div>
+        ${match?.has('email') ? html`<span class="graph-match-detail"><span class="sr">Author email: </span>${highlight(commit.authorEmail ?? '', match.get('email'))}</span>` : emptyHtml}
+        ${messageExcerpt(commit.body, match?.get('body'))}
       </div>
     </li>`;
     })}</ol>`;
 }
+function graphHeader(
+  repos: Repository[],
+  repo: Repository | undefined,
+  { page, loading, changed }: State,
+  checkout: CheckoutSnapshot | undefined,
+  scope: GitGraphScope,
+) {
+  return html`<header class="graph-toolbar">
+      <div class="graph-heading"><h1>Git Graph</h1>${page && (changed || !checkout || checkout.branch !== page.branch || checkout.head !== page.head || page.shallow) ? html`<p class="graph-scope"><span class="graph-branch">${page.branch ?? (page.head ? 'Detached HEAD' : 'No commits yet')}</span>${page.upstream ? html` · <code>${page.upstream}</code>` : emptyHtml}${page.shallow ? ' · Shallow checkout' : ''}</p>` : emptyHtml}</div>
+      ${repos.length ? html`<label class="graph-repo" for="graph-repo"><span>Repository</span><select class="control" id="graph-repo" ${action('choose-graph-repo')}>${repos.map(item => html`<option value="${item.id}" ${item.id === repo?.id ? html`selected` : emptyHtml}>${item.name} · ${item.project}</option>`)}</select></label>` : emptyHtml}
+      ${
+        repo?.localPath
+          ? html`<div class="graph-repo"><label for="graph-scope">History</label><select class="control" id="graph-scope" ${action('choose-graph-scope')}>
+        <option value="checkout" ${scope === 'checkout' ? html`selected` : emptyHtml}>Current checkout</option>
+        <option value="local" ${scope === 'local' ? html`selected` : emptyHtml}>Include all local branches</option>
+      </select></div>`
+          : emptyHtml
+      }
+      ${repo?.localPath ? html`<button type="button" id="graph-reload" class="btn" ${action('reload-graph')} ${loading ? html`disabled` : emptyHtml}>Reload graph</button>` : emptyHtml}
+    </header>`;
+}
+
 export function renderGitGraph(
   repos: Repository[],
   repo: Repository | undefined,
@@ -467,24 +567,21 @@ export function renderGitGraph(
   query: string,
   currentMatch: string,
   checkout?: CheckoutSnapshot,
+  scope: GitGraphScope = 'checkout',
 ) {
   const { page, loading, error, changed } = state;
-  const matches = searchMatches(page, query);
+  const matches = searchGraph(page, query);
   return html`<section class="card git-graph" aria-label="Git Graph">
-    <header class="graph-toolbar">
-      <div class="graph-heading"><h1>Git Graph</h1>${page && (changed || !checkout || checkout.branch !== page.branch || checkout.head !== page.head || page.shallow) ? html`<p class="graph-scope"><span class="graph-branch">${page.branch ?? (page.head ? 'Detached HEAD' : 'No commits yet')}</span>${page.upstream ? html` · <code>${page.upstream}</code>` : emptyHtml}${page.shallow ? ' · Shallow checkout' : ''}</p>` : emptyHtml}</div>
-      ${repos.length ? html`<label class="graph-repo" for="graph-repo"><span>Repository</span><select class="control" id="graph-repo" ${action('choose-graph-repo')}>${repos.map(item => html`<option value="${item.id}" ${item.id === repo?.id ? html`selected` : emptyHtml}>${item.name} · ${item.project}</option>`)}</select></label>` : emptyHtml}
-      ${repo?.localPath ? html`<button type="button" id="graph-reload" class="btn" ${action('reload-graph')} ${loading ? html`disabled` : emptyHtml}>Reload graph</button>` : emptyHtml}
-    </header>
+    ${graphHeader(repos, repo, state, checkout, scope)}
     ${repo?.localPath ? renderCheckoutBar(repo.id, checkout) : emptyHtml}
     ${changed ? html`<p class="graph-status" role="status">Checkout changed. Reload the graph to see the current history.</p>` : emptyHtml}
     ${
       repo?.localPath
-        ? html`${graphSearch(page, query, matches, currentMatch)}
-        ${page?.commits.length ? historyRows(page, new Set(matches?.ids), currentMatch, switchTarget(repo, changed, checkout)) : emptyHtml}
-        ${loading ? html`<p class="graph-status" role="status">Loading Git history…</p>` : emptyHtml}
+        ? html`${graphSearch(state, query, matches, currentMatch, scope)}
+        ${page?.commits.length ? historyRows(page, matches, currentMatch, switchTarget(repo, changed, checkout)) : emptyHtml}
+        ${loading && !state.scanning ? html`<p class="graph-status" role="status">Loading Git history…</p>` : emptyHtml}
         ${error ? html`<p class="graph-status" role="alert">${error}</p>` : emptyHtml}
-        ${page?.nextCursor ? html`<div class="foot"><button type="button" id="graph-more" class="btn" ${action('more-graph')} ${loading || error || changed ? html`disabled` : emptyHtml}>Load more commits</button></div>` : emptyHtml}`
+        ${page?.nextCursor ? html`<div class="foot"><button type="button" id="graph-more" class="btn" ${action('more-graph')} ${loading || changed ? html`disabled` : emptyHtml}>${error ? 'Retry loading commits' : 'Load more commits'}</button></div>` : emptyHtml}`
         : html`<p class="graph-status">Link a local checkout in <a href="#repositories">Repositories</a> to view its commit history.</p>`
     }
   </section>`;

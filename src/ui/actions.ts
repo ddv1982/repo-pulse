@@ -56,7 +56,9 @@ const ACTIONS = {
     'retry-activity',
     'review-checkout-branch',
     'save-filter',
+    'search-older-graph',
     'set-theme',
+    'stop-graph-search',
     'switch-activity-branch',
     'switch-checkout-branch',
     'switch-checkout-target',
@@ -67,7 +69,7 @@ const ACTIONS = {
     'undo-ack',
     'update-filter',
   ],
-  change: ['choose-connection-repo', 'choose-graph-repo', 'scope-repo', 'toggle-automatic-checks', 'toggle-repo'],
+  change: ['choose-connection-repo', 'choose-graph-repo', 'choose-graph-scope', 'scope-repo', 'toggle-automatic-checks', 'toggle-repo'],
   input: ['search-activity', 'search-checkouts', 'search-graph'],
 } as const;
 
