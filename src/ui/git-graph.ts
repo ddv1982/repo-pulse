@@ -404,9 +404,11 @@ export function createGraphController({
     const scopeChanged = graphScope !== filters.scope;
     graphScope = filters.scope;
     back = undefined;
-    if (repo && repo.id !== selection().repo?.id) {
+    const switching = repo && repo.id !== selection().repo?.id;
+    // Remember the saved filter's repository even when it is already shown, so a reload keeps it.
+    if (repo) chosenId = repo.id;
+    if (switching) {
       onRepositoryChoice();
-      chosenId = repo.id;
       sync();
       readCheckout();
     } else if (scopeChanged) void history.reload();
@@ -613,6 +615,8 @@ export function createGraphController({
       selectedId: () => selectedSaved()?.id ?? '',
       select(id: string) {
         savedFilterId = id;
+        // A filter just saved belongs to the repository shown; remember it so a reload keeps it.
+        if (id) chosenId = selection().repo?.id ?? chosenId;
         saveFilters();
       },
       current: currentFilters,
