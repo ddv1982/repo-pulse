@@ -581,10 +581,12 @@ test('saved filters sit at the end of the filter row on Activity and Git Graph, 
     const save = page.getByRole('button', { name: 'Save filter…' });
     await expect(save).toBeVisible();
     await expectAfterFilters(`${route}, untouched`);
-    const [field, button] = await Promise.all([page.locator(search).boundingBox(), save.boundingBox()]);
-    assert.ok(field && button);
-    assert.ok(button.x > field.x + field.width, `${route}: Save filter follows the search box`);
-    assert.ok(Math.abs(button.y - field.y) < 2, `${route}: Save filter lines up with the search box`);
+    // The page can still be settling after the history loads, so the positions are read until they agree.
+    const placement = async () => {
+      const [field, button] = await Promise.all([page.locator(search).boundingBox(), save.boundingBox()]);
+      return Boolean(field && button && button.x > field.x + field.width && Math.abs(button.y - field.y) < 2);
+    };
+    await expect.poll(placement, { message: `${route}: Save filter follows the search box on the same line` }).toBe(true);
     // Keyboard order follows the layout: the search box comes before Save filter.
     const order = await page.evaluate(selector => {
       const field = document.querySelector(selector);
