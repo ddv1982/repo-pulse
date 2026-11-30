@@ -747,15 +747,18 @@ test('a shallow checkout deepened during a read answers that history changed, an
   for (let i = 0; i < 3; i++) git(source, 'commit', '--allow-empty', '-m', `Older ${i}`);
   git(source, 'push', 'origin', 'main');
   git(local, 'pull', '--ff-only');
-  const path = join(dirname(local), 'deepened');
-  git(dirname(local), 'clone', '--no-local', '--depth=1', join(dirname(local), 'repo.git'), path);
-  const shallow = { ...repo, localPath: path };
+  // Each case starts from its own clone of depth 1, so no case depends on what an earlier fetch left behind.
+  const clone = (name: string) => {
+    const path = join(dirname(local), name);
+    git(dirname(local), 'clone', '--no-local', '--depth=1', join(dirname(local), 'repo.git'), path);
+    return { ...repo, localPath: path };
+  };
   let deepen = 0;
   let answerEmpty = false;
   const run: GitRunner = async (where, args, options) => {
     // The fetch lands after the graph read its refs and before Git lists the history.
     if (args[0] === 'log' && deepen-- > 0) {
-      git(path, 'fetch', '--deepen=2', 'origin');
+      git(where, 'fetch', '--deepen=2', 'origin');
       // A read that finds no commits can still mark the history complete, so it is checked as well.
       if (answerEmpty) return '';
     }
@@ -766,9 +769,9 @@ test('a shallow checkout deepened during a read answers that history changed, an
   const query = { needles: parseSearchTerms('older'), names: [] };
   deepen = 1;
   answerEmpty = true;
-  await assert.rejects(checkoutGit.searchHistory(shallow, query, { ...options, scope: 'local' }), { code: 'GRAPH_CHANGED' });
+  await assert.rejects(checkoutGit.searchHistory(clone('empty-read'), query, options), { code: 'GRAPH_CHANGED' });
   answerEmpty = false;
-  git(path, 'fetch', '--depth=1', 'origin');
+  const shallow = clone('deepened');
   deepen = 1;
   await assert.rejects(checkoutGit.searchHistory(shallow, query, options), { code: 'GRAPH_CHANGED' });
   const after = await checkoutGit.searchHistory(shallow, query, options);
