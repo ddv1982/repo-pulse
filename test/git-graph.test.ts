@@ -205,6 +205,34 @@ test('search lines connect each match to its nearest matching ancestors across h
   ]);
   assert.deepEqual(links.get('main'), [{ id: 'base', skipped: false }]);
   assert.deepEqual(links.get('base'), [{ id: 'unread', skipped: false }]);
+  const parents = ['p1', 'p2', 'p3', 'p4', 'p5'];
+  const wide = graphLinks(
+    [
+      { id: 'top', parents: ['octopus'], author: '', subject: '' },
+      { id: 'octopus', parents, author: '', subject: '' },
+      ...parents.map(id => ({ id, parents: [], author: '', subject: '' })),
+    ],
+    new Set(['top', ...parents]),
+  );
+  assert.deepEqual(
+    wide.get('top')?.map(link => link.id),
+    parents,
+    'a hidden merge passes on every matching parent',
+  );
+  // A dashed line to an ancestor that a solid lane already leads to keeps its own dashed lane.
+  const shared = layoutGitGraph([
+    { id: 'a', parents: ['c'] },
+    { id: 'b', parents: ['x', 'c'], skipped: [false, true] },
+    { id: 'x', parents: [] },
+    { id: 'c', parents: [] },
+  ]);
+  assert.deepEqual(
+    shared.rows[1]?.outgoing.map(edge => [edge.to, Boolean(edge.dashed)]),
+    [
+      [1, false],
+      [2, true],
+    ],
+  );
   const { rows } = layoutGitGraph([
     { id: 'top', parents: ['main', 'base'], skipped: [true, true] },
     { id: 'main', parents: ['base'] },
