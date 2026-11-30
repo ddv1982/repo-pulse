@@ -19,6 +19,7 @@ import type {
   CheckoutIntent,
   ActiveCheckout,
   CheckoutStatus,
+  GitGraphScope,
   Repository as LinkedRepo,
 } from '../src/contract.ts';
 import { conflict, isAppError } from './errors.ts';
@@ -218,21 +219,21 @@ export function createCheckoutGit({
   }
 
   /** @param branches the watched branch names a graph label may offer a switch to */
-  async function history(repo: LinkedRepo, cursor: string | null, branches: readonly string[] = []) {
+  async function history(repo: LinkedRepo, cursor: string | null, branches: readonly string[] = [], scope: GitGraphScope = 'checkout') {
     const path = await checkoutPath(repo);
     try {
       const remote = branches.length ? await watchedRemote(path, repo) : null;
-      return await readGitHistory(run, path, repo.defaultBranch, cursor, { remote, branches: new Set(branches) });
+      return await readGitHistory(run, path, repo.defaultBranch, cursor, { remote, branches: new Set(branches) }, scope);
     } catch (error) {
       if (isAppError(error)) throw error;
       throw conflict('Git could not read commit history for this checkout.');
     }
   }
 
-  async function historySnapshot(repo: LinkedRepo) {
+  async function historySnapshot(repo: LinkedRepo, scope: GitGraphScope = 'checkout') {
     const path = await checkoutPath(repo);
     try {
-      return await gitHistorySnapshot(run, path, repo.defaultBranch);
+      return await gitHistorySnapshot(run, path, repo.defaultBranch, scope);
     } catch {
       throw conflict('Git could not read commit refs for this checkout.');
     }
