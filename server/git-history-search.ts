@@ -50,50 +50,78 @@ export function matchesGraphQuery(commit: Entry, { needles, names, type, linked 
   return !needles.length || needles.some(needle => commit.lower.includes(needle) || commit.folded.includes(foldSearchText(needle)));
 }
 
-/** The most lines one match draws to older matches; more would not fit a readable graph. */
-const MAX_LINKS = 32;
+/** The most dashed lines one match draws; after redundant lines are removed, more is rare and would not read well. */
+const MAX_LINKS = 4;
+/** How many lines one ancestry check may follow before it keeps the line rather than search further. */
+const ANCESTRY_BUDGET = 256;
+/** How many lines through hidden commits one commit weighs before the cap; the rest are dropped unread. */
+const MAX_CANDIDATES = 16;
 
 /**
- * The lines from each match to its nearest matching ancestors. A commit that does not match passes the IDs of its own
- * nearest matches on to its children, so the filtered graph keeps the shape of the history; a line through hidden
- * commits is `skipped`. A parent the index has not read yet keeps its own ID, and the graph draws that line off the
- * bottom. A hidden commit with one parent shares its parent's list, so a long run of hidden commits costs nothing extra.
+ * The lines from each match to its nearest matching ancestors, as `git log --simplify-merges` rewrites parents. A commit
+ * that does not match passes its nearest matches on to its children, so the filtered graph keeps the shape of the
+ * history; a line through hidden commits is `skipped`. A line to a match that another of the same commit's lines
+ * already leads to is dropped, so a long run of merges keeps one lane. A line to a parent that is shown is always
+ * drawn. A parent the index has not read yet keeps its own ID, and the graph draws that line off the bottom, unless a
+ * line to a commit the index has read is passed on instead.
  */
 export function graphLinks(commits: GraphCommit[], matches: Set<string>) {
-  const known = new Set(commits.map(commit => commit.id));
+  const position = new Map(commits.map((commit, i) => [commit.id, i]));
   const nearest = new Map<string, string[]>();
   const links = new Map<string, GraphLink[]>();
-  const hidden = (id: string) => known.has(id) && !matches.has(id);
+  const hidden = (id: string) => position.has(id) && !matches.has(id);
   const reach = (parent: string) => (hidden(parent) ? (nearest.get(parent) ?? []) : [parent]);
-  // Graph order lists every child before its parents, so walking it backwards meets parents first.
+  // Whether `older` is an ancestor of `newer` through the lines already drawn. Graph order lists every child before its
+  // parents, so a match after `older` cannot lead to it. When the budget runs out, the answer is no, which keeps a line.
+  const leadsTo = (newer: string, older: string) => {
+    const end = position.get(older);
+    const start = position.get(newer);
+    if (end === undefined || start === undefined || start >= end) return false;
+    const seen = new Set([newer]);
+    const pending = [newer];
+    let checked = 0;
+    while (pending.length) {
+      for (const { id } of links.get(pending.pop() ?? '') ?? []) {
+        if (id === older) return true;
+        if (++checked > ANCESTRY_BUDGET) return false;
+        const at = position.get(id);
+        if (at === undefined || at > end || seen.has(id)) continue;
+        seen.add(id);
+        pending.push(id);
+      }
+    }
+    return false;
+  };
+  // Drops each ID that another kept one leads to, and IDs not read yet when a read one remains; order is kept. Only the
+  // first candidates that may be dropped are compared, so a merge with thousands of parents stays fast.
+  const reduce = (candidates: string[], keep: (id: string) => boolean = () => false) => {
+    const known = candidates.some(id => position.has(id));
+    let optional = 0;
+    const ids = candidates.filter(id => keep(id) || ((!known || position.has(id)) && optional++ < MAX_CANDIDATES));
+    const redundant = (id: string) => ids.some(other => other !== id && leadsTo(other, id));
+    return ids.filter(id => keep(id) || !redundant(id));
+  };
   for (let i = commits.length - 1; i >= 0; i--) {
     const commit = commits[i];
     if (!commit) continue;
     if (!matches.has(commit.id)) {
       const [only, ...others] = commit.parents;
+      // A hidden commit with one parent shares its parent's list, so a long run of hidden commits costs nothing extra.
       if (only !== undefined && !others.length) nearest.set(commit.id, reach(only));
-      else {
-        const ids = new Set<string>();
-        for (const parent of commit.parents) for (const id of reach(parent)) if (ids.size < MAX_LINKS) ids.add(id);
-        nearest.set(commit.id, [...ids]);
-      }
+      else nearest.set(commit.id, reduce([...new Set(commit.parents.flatMap(reach))]).slice(0, MAX_LINKS));
       continue;
     }
-    // A line to a parent that is shown is always drawn; only lines that stay dashed count toward the cap.
-    const found = new Map<string, boolean>(commit.parents.filter(parent => !hidden(parent)).map(parent => [parent, false]));
-    let passing = 0;
-    for (const parent of commit.parents) {
-      if (!hidden(parent)) continue;
-      for (const id of reach(parent)) {
-        if (found.has(id)) continue;
-        if (passing >= MAX_LINKS) break;
-        found.set(id, true);
-        passing++;
-      }
-    }
+    // Lines keep parent order, so the first parent's line stays in the commit's own lane.
+    const solid = new Set(commit.parents.filter(parent => !hidden(parent)));
+    // A shown parent the index has not read yet is dropped like any unread line when a read one remains.
+    const ids = reduce([...new Set(commit.parents.flatMap(reach))], id => solid.has(id) && position.has(id));
+    let dashed = 0;
     links.set(
       commit.id,
-      [...found].map(([id, skipped]) => ({ id, skipped })),
+      ids.flatMap((id): GraphLink[] => {
+        if (solid.has(id)) return [{ id, skipped: false }];
+        return dashed++ < MAX_LINKS ? [{ id, skipped: true }] : [];
+      }),
     );
   }
   return links;
