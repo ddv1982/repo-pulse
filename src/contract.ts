@@ -498,6 +498,22 @@ export type GitHistoryPage = GitHistorySnapshot & {
   nextCursor: string | null;
 };
 
+/** A line the filtered graph draws from a match to an older match; `skipped` when commits between them are hidden. */
+export type GraphLink = { id: string; skipped: boolean };
+
+/**
+ * The commits that match a Git Graph search, newest first in graph order. `searched` counts the commits checked;
+ * `complete` says every commit of the history was checked, and `capped` that the search stopped at its commit limit.
+ * `more` says more matches exist or more history remains to check.
+ */
+export type GitHistorySearch = Omit<GitHistoryPage, 'nextCursor' | 'commits'> & {
+  commits: (GitHistoryPage['commits'][number] & { links: GraphLink[] })[];
+  searched: number;
+  complete: boolean;
+  capped: boolean;
+  more: boolean;
+};
+
 // Routes
 
 /** The names of the query parameters the Activity page and its unread lookup share. */
@@ -543,6 +559,7 @@ export const ROUTES = {
   'POST /api/repos/:id/checkout': route<CheckoutUpdateResponse, CheckoutRequest>(200),
   'GET /api/repos/:id/graph': route<GitHistoryPage, undefined, 'cursor' | 'scope'>(200),
   'GET /api/repos/:id/graph/snapshot': route<GitHistorySnapshot, undefined, 'scope'>(200),
+  'GET /api/repos/:id/graph/search': route<GitHistorySearch, undefined, 'scope' | 'search' | 'people' | 'limit' | 'snapshot'>(200),
   'GET /api/repos/:id/pushes/:pushId/commits': route<PushCommitsResponse, undefined, 'skip'>(200),
   'GET /api/repos/:id/prs/:prId/review': route<PrReviewResponse>(200),
   'POST /api/demo/event': route<DemoEventResponse, Record<string, never>>(201),

@@ -10,6 +10,7 @@ import { branchFollowups, memoryFollowups, type Followups } from './checkout-bra
 import { memoryObservations, type Observations } from './checkout-observations.ts';
 import { createCheckoutStatus, matchesWatchedRemote } from './checkout-status.ts';
 import { gitHistorySnapshot, readGitHistory } from './git-history.ts';
+import { createHistorySearch, type GraphQuery } from './git-history-search.ts';
 import { createActivitySwitch } from './checkout-activity-switch.ts';
 import { createCheckoutUpdater } from './checkout-update.ts';
 import type { CheckoutContext } from './checkout-context.ts';
@@ -230,6 +231,28 @@ export function createCheckoutGit({
     }
   }
 
+  const searchIndex = createHistorySearch(run);
+  /** @param branches the watched branch names a graph label may offer a switch to */
+  async function searchHistory(
+    repo: LinkedRepo,
+    query: GraphQuery,
+    { scope, limit, snapshot, branches = [] }: { scope: GitGraphScope; limit: number; snapshot?: string; branches?: readonly string[] },
+  ) {
+    const path = await checkoutPath(repo);
+    try {
+      const remote = branches.length ? await watchedRemote(path, repo) : null;
+      return await searchIndex(path, repo.defaultBranch, query, {
+        scope,
+        limit,
+        ...(snapshot ? { snapshot } : {}),
+        switchable: { remote, branches: new Set(branches) },
+      });
+    } catch (error) {
+      if (isAppError(error)) throw error;
+      throw conflict('Git could not search commit history for this checkout.');
+    }
+  }
+
   async function historySnapshot(repo: LinkedRepo, scope: GitGraphScope = 'checkout') {
     const path = await checkoutPath(repo);
     try {
@@ -239,5 +262,5 @@ export function createCheckoutGit({
     }
   }
 
-  return { status, update, branchAction, switchToActivityBranch, localBranches, history, historySnapshot };
+  return { status, update, branchAction, switchToActivityBranch, localBranches, history, searchHistory, historySnapshot };
 }

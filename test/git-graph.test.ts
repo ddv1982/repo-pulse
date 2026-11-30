@@ -9,7 +9,9 @@ import { runGit } from '../server/git.ts';
 import { withCommitActivity } from '../server/git-history.ts';
 import type { ActivityEvent } from '../src/activity.ts';
 import { createGitGraph, createGraphController } from '../src/ui/git-graph.ts';
-import type { GitHistoryPage, Repository } from '../src/contract.ts';
+import type { GitHistoryPage, GitHistorySearch, Repository } from '../src/contract.ts';
+import { graphLinks } from '../server/git-history-search.ts';
+import { parseSearchTerms, peopleNames } from '../src/search-terms.ts';
 import { stub } from './fixtures/typed.ts';
 
 test('checkout history preserves Git order and all parents across pages', async t => {
@@ -94,6 +96,7 @@ test('reloading Git Graph supersedes an in-flight older page', async t => {
   let latestPage = first;
   const graph = createGitGraph({
     read: async (_id, cursor) => (cursor ? older.promise : latestPage),
+    find: () => new Promise(() => {}),
     render: () => {},
   });
   graph.select(repo);
@@ -141,31 +144,116 @@ test('deepening a shallow checkout changes the graph snapshot even when its refs
   assert.deepEqual(await checkoutGit.historySnapshot(shallowRepo), { snapshot: after.snapshot });
 });
 
-test('older history searches four pages at a time and ignores a response after stopping', async () => {
-  let reads = 0;
-  const next = (number: number) => stub<GitHistoryPage>({ snapshot: 'same', nextCursor: `page-${number}`, commits: [] });
+test('a search reads older history until it finds matches and follows Activity search rules', async t => {
+  const { local, repo, checkoutGit } = checkoutFixture(t);
+  const as = (name: string, message: string) => git(local, 'commit', '--allow-empty', `--author=${name} <dev@example.test>`, '-m', message);
+  as('José van Dijk', 'Fix login timeout');
+  for (let i = 0; i < 120; i++) as('Ali', `Routine ${i}`);
+  const query = (search: string, people = '') => ({ needles: parseSearchTerms(search), names: peopleNames(people) ?? [] });
+  const options = { scope: 'checkout' as const, limit: 50 };
+
+  const found = await checkoutGit.searchHistory(repo, query('login timeout'), options);
+  assert.deepEqual(
+    found.commits.map(commit => commit.subject),
+    ['Fix login timeout'],
+  );
+  assert.equal(found.complete, true);
+  assert.equal(found.more, false);
+  assert.ok(found.searched > 120);
+
+  // Spaces belong to the term, as in Activity; commas separate terms, any of which may match.
+  assert.equal((await checkoutGit.searchHistory(repo, query('fix timeout'), options)).commits.length, 0);
+  assert.equal((await checkoutGit.searchHistory(repo, query('nothing, login'), options)).commits.length, 1);
+  assert.equal((await checkoutGit.searchHistory(repo, query('', 'Jo Dij'), options)).commits[0]?.author, 'José van Dijk');
+  assert.equal((await checkoutGit.searchHistory(repo, query('Routine', 'Jo Dij'), options)).commits.length, 0);
+
+  const page = await checkoutGit.searchHistory(repo, query('routine'), { ...options, limit: 5 });
+  assert.deepEqual(
+    page.commits.map(commit => commit.subject),
+    ['Routine 119', 'Routine 118', 'Routine 117', 'Routine 116', 'Routine 115'],
+  );
+  assert.equal(page.more, true);
+  assert.deepEqual(page.commits[0]?.links, [{ id: page.commits[1]?.id, skipped: false }]);
+
+  // The newest routine commit links straight down to the fix, past the routine commits the search hides.
+  const linked = await checkoutGit.searchHistory(repo, query('Routine 119, login'), options);
+  assert.deepEqual(
+    linked.commits.map(commit => commit.subject),
+    ['Routine 119', 'Fix login timeout'],
+  );
+  assert.deepEqual(linked.commits[0]?.links, [{ id: linked.commits[1]?.id, skipped: true }]);
+
+  await assert.rejects(checkoutGit.searchHistory(repo, query('login'), { ...options, snapshot: 'f'.repeat(64) }), {
+    code: 'GRAPH_CHANGED',
+  });
+});
+
+test('search lines connect each match to its nearest matching ancestors across hidden merges', () => {
+  const links = graphLinks(
+    [
+      { id: 'top', parents: ['merge'], author: '', subject: '' },
+      { id: 'merge', parents: ['main', 'topic'], author: '', subject: '' },
+      { id: 'topic', parents: ['base'], author: '', subject: '' },
+      { id: 'main', parents: ['base'], author: '', subject: '' },
+      { id: 'base', parents: ['unread'], author: '', subject: '' },
+    ],
+    new Set(['top', 'main', 'base']),
+  );
+  assert.deepEqual(links.get('top'), [
+    { id: 'main', skipped: true },
+    { id: 'base', skipped: true },
+  ]);
+  assert.deepEqual(links.get('main'), [{ id: 'base', skipped: false }]);
+  assert.deepEqual(links.get('base'), [{ id: 'unread', skipped: false }]);
+  const { rows } = layoutGitGraph([
+    { id: 'top', parents: ['main', 'base'], skipped: [true, true] },
+    { id: 'main', parents: ['base'] },
+    { id: 'base', parents: [] },
+  ]);
+  assert.deepEqual(
+    rows[0]?.outgoing.map(edge => edge.dashed),
+    [true, true],
+  );
+  assert.deepEqual(
+    rows[1]?.through.map(edge => edge.dashed),
+    [true],
+  );
+});
+
+test('a graph search asks again while history remains, and stopping it ignores the late answer', async () => {
+  const asked: { limit: number; snapshot?: string | undefined }[] = [];
+  const later = Promise.withResolvers<GitHistorySearch>();
+  const answer = (searched: number, complete: boolean) =>
+    stub<GitHistorySearch>({ snapshot: 'same', commits: [], searched, complete, capped: false, more: !complete });
   const graph = createGitGraph({
-    read: async (_id, cursor, signal) => {
-      reads++;
-      if (cursor !== 'page-5') return next(reads);
-      assert.equal(signal.aborted, false);
-      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
-      assert.equal(signal.aborted, true);
-      return next(reads);
+    read: async () => stub<GitHistoryPage>({ snapshot: 'same', nextCursor: null, commits: [] }),
+    find: async (_id, query, signal) => {
+      asked.push({ limit: query.limit, snapshot: query.snapshot });
+      if (asked.length < 3) return answer(asked.length * 2000, false);
+      if (asked.length === 3) return answer(6000, true);
+      signal.addEventListener('abort', () => later.reject(new DOMException('Aborted', 'AbortError')));
+      return later.promise;
     },
     render: () => {},
   });
   graph.select(stub<Repository>({ id: 'orders', localPath: '/src/orders' }));
-  await Promise.resolve();
-  await graph.searchOlder();
-  assert.equal(reads, 5);
-  assert.equal(graph.state.page?.nextCursor, 'page-5');
-  const pending = graph.searchOlder();
-  assert.equal(graph.state.scanning, true);
+  await graph.search({ search: 'login', people: '' });
+  assert.deepEqual(asked, [
+    { limit: 50, snapshot: undefined },
+    { limit: 50, snapshot: 'same' },
+    { limit: 50, snapshot: 'same' },
+  ]);
+  assert.equal(graph.state.found?.searching, false);
+  assert.equal(graph.state.found?.result?.searched, 6000);
+
+  const pending = graph.search({ search: 'other', people: '' });
+  assert.equal(graph.state.found?.searching, true);
   assert.equal(graph.stopSearch(), true);
   await pending;
-  assert.equal(graph.state.loading, false);
-  assert.equal(graph.state.page?.nextCursor, 'page-5');
+  assert.equal(graph.state.found?.stopped, true);
+  assert.equal(graph.state.found?.error, '');
+  void graph.search(null);
+  assert.equal(graph.state.found, undefined);
 });
 
 test('message bodies cannot exhaust the graph output limit and hide commit subjects', async t => {
