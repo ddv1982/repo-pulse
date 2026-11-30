@@ -6,14 +6,14 @@ import type { GitRunner } from './git.ts';
 import type { GitGraphScope, GitHistorySearch, GraphLink, GraphRef } from '../src/contract.ts';
 import { foldSearchText, matchesPersonName } from '../src/search-terms.ts';
 import { conflict } from './errors.ts';
-import { labelCommit, readCommits, readGraphContext, type GraphCommit, type SwitchableRefs } from './git-history.ts';
+import { gitHistorySnapshot, labelCommit, readCommits, readGraphContext, type GraphCommit, type SwitchableRefs } from './git-history.ts';
 
 /** The most commits one history index holds; a search stops there and says so. */
 export const SEARCH_COMMIT_LIMIT = 100_000;
 /** How long one search request may read history before it answers with what it has. */
 const READ_BUDGET_MS = 1000;
 const CHUNK_SIZE = 2000;
-/** Output allowed for one chunk; a chunk over it is read again without message bodies. */
+/** Output allowed for one chunk; a chunk over it is read again in halves. */
 const CHUNK_BUFFER = 32 * 1024 * 1024;
 
 type Entry = GraphCommit & { lower: string; folded: string; tag: boolean; branch: boolean };
@@ -170,19 +170,37 @@ export function createHistorySearch(run: GitRunner) {
       signal?.throwIfAborted();
       let found = 0;
       for (const commit of index.commits) if (matchesGraphQuery(commit, query)) found++;
-      while (!index.complete && found <= limit && index.commits.length < SEARCH_COMMIT_LIMIT && Date.now() < deadline) {
-        const count = Math.min(CHUNK_SIZE, SEARCH_COMMIT_LIMIT - index.commits.length);
-        // A chunk joins the index only once it is read completely, so stopping mid-read leaves the index as it was.
-        const { commits, more } = await readCommits(git, tips, index.commits.length, count, CHUNK_BUFFER, signal);
-        // Git's output limit can force a chunk to be read without message bodies.
-        if (commits.some(commit => commit.body === undefined)) index.bodiesMissing = true;
+      // What this request reads joins the index only after the history is confirmed unchanged, so a fetch that deepens a
+      // shallow checkout during the read cannot leave commits from two histories in one index.
+      const staged: Entry[] = [];
+      let complete = index.complete;
+      let bodiesMissing = false;
+      const read = () => index.commits.length + staged.length;
+      let readAny = false;
+      while (!complete && found <= limit && read() < SEARCH_COMMIT_LIMIT && Date.now() < deadline) {
+        const count = Math.min(CHUNK_SIZE, SEARCH_COMMIT_LIMIT - read());
+        const { commits, more } = await readCommits(git, tips, read(), count, CHUNK_BUFFER, signal);
+        readAny = true;
+        // A commit whose own message exceeds Git's output limit is read without its body.
+        if (commits.some(commit => commit.body === undefined)) bodiesMissing = true;
         for (const commit of commits) {
           const item = entry(commit, labels.get(commit.id) ?? []);
-          index.commits.push(item);
+          staged.push(item);
           if (matchesGraphQuery(item, query)) found++;
         }
-        if (!more) index.complete = true;
+        if (!more) complete = true;
       }
+      // An empty read counts too: it can mark the history complete.
+      if (readAny) {
+        if ((await gitHistorySnapshot(run, path, defaultBranch, scope)).snapshot !== index.snapshot) {
+          throw conflict('Git history changed while it was searched. Search again to see the current history.', 'GRAPH_CHANGED');
+        }
+        // A client that left during the check adds nothing.
+        signal?.throwIfAborted();
+      }
+      index.commits.push(...staged);
+      index.complete = complete;
+      if (bodiesMissing) index.bodiesMissing = true;
     };
     // One request extends an index at a time; a second waits and then reads what the first added.
     const work = index.busy.then(extend, extend);
