@@ -504,7 +504,8 @@ export type GraphLink = { id: string; skipped: boolean };
 /**
  * The commits that match a Git Graph search, newest first in graph order. `searched` counts the commits checked;
  * `complete` says every commit of the history was checked, and `capped` that the search stopped at its commit limit.
- * `more` says more matches exist or more history remains to check.
+ * `more` says more matches exist or more history remains to check. `bodiesMissing` says some commits searched had
+ * message bodies too large for Git's output limit, so their bodies were not searched.
  */
 export type GitHistorySearch = Omit<GitHistoryPage, 'nextCursor' | 'commits'> & {
   commits: (GitHistoryPage['commits'][number] & { links: GraphLink[] })[];
@@ -512,6 +513,7 @@ export type GitHistorySearch = Omit<GitHistoryPage, 'nextCursor' | 'commits'> & 
   complete: boolean;
   capped: boolean;
   more: boolean;
+  bodiesMissing: boolean;
 };
 
 // Routes
