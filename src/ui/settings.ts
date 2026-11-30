@@ -15,7 +15,8 @@ function repositorySelect(repos: PageState['enabledRepos'], repoId: string) {
 }
 
 function connectionDetails(state: PageState, connection: ConnectionState, repoId: string, result: ConnectionStatus | undefined) {
-  const local = result?.version || result?.available === false ? result : connection.local;
+  const local = connection.local;
+  const message = local?.available === false ? local.message : result?.access?.message;
   return html`
           <div class="connection-summary">
             ${repositorySelect(state.enabledRepos, repoId)}
@@ -23,7 +24,7 @@ function connectionDetails(state: PageState, connection: ConnectionState, repoId
           </div>
           ${local?.version ? html`<p class="help">Azure CLI ${local.version}${local.extension ? ` · azure-devops ${local.extension}` : ''}</p>` : emptyHtml}
           ${local?.account?.name ? html`<p class="help">Azure CLI account context · ${local.account.name}</p>` : emptyHtml}
-          ${result?.access?.message || result?.available === false ? html`<p class="help">${result.access?.message ?? result.message}</p>` : emptyHtml}
+          ${message ? html`<p class="help">${message}</p>` : emptyHtml}
           <p class="help">The connection check reads repository details. CI permissions and local Git upstream access are separate.</p>`;
 }
 

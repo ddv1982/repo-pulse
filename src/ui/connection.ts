@@ -28,7 +28,7 @@ export function renderConnectionStatus(connection: ConnectionState) {
   const status = document.querySelector('#connection-status');
   if (!status) return;
   const focused = status.contains(document.activeElement);
-  setHtml(status, connectionResult(connection.results.get('')));
+  setHtml(status, connectionResult(connection.local ?? undefined));
   if (focused) status.querySelector('button')?.focus({ preventScroll: true });
 }
 
@@ -39,7 +39,7 @@ export function connectionStatus(state: ConnectionPage, connection: ConnectionSt
   const access = result?.access;
   if (state.demo) return 'Demo mode';
   if (connection.pending === repoId) return 'Checking…';
-  if (result && !result.available) return 'Azure CLI needs attention';
+  if (connection.local?.available === false) return 'Azure CLI needs attention';
   if (access?.status === 'ok' && Date.parse(access.checkedAt) >= lastRead)
     return `Repository access verified · ${dateTime(access.checkedAt)}`;
   if (access?.status === 'failed' && Date.parse(access.checkedAt) >= lastRead) {
@@ -47,7 +47,7 @@ export function connectionStatus(state: ConnectionPage, connection: ConnectionSt
   }
   if (streams.some(stream => stream.error)) return 'Some monitoring reads failed';
   if (Number.isFinite(lastRead)) return `Last monitoring read · ${dateTime(lastRead)}`;
-  if (result?.available || connection.local?.available) return 'CLI installed · access not yet checked';
+  if (connection.local?.available) return 'CLI installed · access not yet checked';
   return 'Access not yet checked';
 }
 
@@ -65,10 +65,13 @@ export function createConnectionController({ request, render }: { request: typeo
           ? await request('GET /api/repos/:id/connection', { params: { id: repoId } })
           : await request('GET /api/connection');
         results.set(repoId, result);
-        if (result.version || !repoId) state.local = result;
+        if (result.signedIn !== undefined || result.version || !result.available || !repoId) state.local = result;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        results.set(repoId, { available: false, message });
+        const result: ConnectionStatus = { available: false, message };
+        if (repoId) result.access = { status: 'failed', checkedAt: new Date().toISOString(), message };
+        results.set(repoId, result);
+        if (!repoId) state.local = result;
       } finally {
         state.pending = null;
         render();

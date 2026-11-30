@@ -11,7 +11,7 @@ type HeaderView = Pick<import('./navigation.ts').NavigationState, 'route' | 'uns
   headerMenuOpen?: boolean;
 };
 
-export function renderHeader(state: HeaderState, ui: HeaderView) {
+export function renderHeader(state: HeaderState, ui: HeaderView, accountName?: string) {
   const automatic = state.settings.refreshEnabled;
   const pill = syncPill(state.syncStatus.overall, syncRepoName(state.enabledRepos, state.syncStatus.overall));
   const switchInput = (
@@ -52,6 +52,7 @@ export function renderHeader(state: HeaderState, ui: HeaderView) {
             <p class="monitor-footer">${pill}</p>
           </div>
         </details>
+        ${accountName ? html`<div class="azure-cli-identity"><span class="azure-cli-name" title="${accountName}">${accountName}</span><span class="azure-cli-badge">Azure CLI</span></div>` : emptyHtml}
         ${themeSwitch()}
       </div>
     </div>`;

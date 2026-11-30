@@ -225,7 +225,9 @@ export function createBrowserView({
   }
 
   function renderHeaderPart(state: PageState, ui: BrowserUi) {
-    setHtml(header, renderHeader(state, ui));
+    const local = ui.connection.local;
+    const accountName = !state.demo && local?.signedIn ? local.account?.name : undefined;
+    setHtml(header, renderHeader(state, ui, accountName));
     const sentence = syncAnnouncement(state.syncStatus.overall, syncRepoName(state.enabledRepos, state.syncStatus.overall));
     // Writing the same text again would replace the text node and could repeat the announcement.
     if (syncLive.textContent !== sentence) syncLive.textContent = sentence;

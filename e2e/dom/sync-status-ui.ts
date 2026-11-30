@@ -187,6 +187,22 @@ test('Settings states the sync status in one sentence without the Azure calls co
   assert.match(await text(one(synced, '.sync-sentence')), /^Synced, last check 12:08\b/);
 });
 
+test('Settings reports current CLI setup even when the selected repository has an older result', async t => {
+  const state = { ...page({ state: 'empty' }), streams: [] };
+  const missing = { available: false, message: 'Install the Azure DevOps extension.' };
+  const connection = { results: new Map(), local: missing, pending: null, repoId: 'r' };
+  const needsSetup = parse(t, renderSettings(state, connection));
+  assert.equal(await text(one(needsSetup, '.connection-state')), 'Azure CLI needs attention');
+  assert.match(await textIncludingHidden(needsSetup), /Install the Azure DevOps extension/);
+
+  const recovered = parse(
+    t,
+    renderSettings(state, { ...connection, local: { available: true, message: 'Ready' }, results: new Map([['r', missing]]) }),
+  );
+  assert.equal(await text(one(recovered, '.connection-state')), 'CLI installed · access not yet checked');
+  assert.doesNotMatch(await textIncludingHidden(recovered), /Install the Azure DevOps extension/);
+});
+
 const feedView: Partial<FeedUi> = { unseenOnly: true, repoIds: null, search: '', activityFilter: '', filtersOpen: false };
 
 test('the Activity banner and partial wording follow the repositories in the Activity scope, the header the overall status', async t => {
