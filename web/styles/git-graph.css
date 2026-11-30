@@ -249,6 +249,9 @@
 .graph-search .toolbar {
   margin-bottom: 0;
 }
+.graph-search .filter-actions {
+  margin-block: var(--space-2);
+}
 .graph-match-status:not(:empty) {
   color: var(--foreground-soft);
 }
@@ -258,8 +261,17 @@
 .graph-commit.graph-match:not(:hover, :focus-within) {
   background: var(--warning-wash);
 }
-.graph-match .graph-subject {
+.graph-commit mark {
+  background: var(--warning-wash);
+  color: var(--foreground);
   font-weight: 700;
+  text-decoration: underline;
+}
+.graph-match-detail {
+  grid-column: 1 / -1;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
 }
 .graph-commit.graph-match-current {
   box-shadow: inset 3px 0 var(--warning-solid);

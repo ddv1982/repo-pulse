@@ -4,6 +4,12 @@ import { withCommitActivity } from '../git-history.ts';
 import type { Handlers } from '../http.ts';
 import type { AppContext } from './context.ts';
 
+function graphScope(query: URLSearchParams) {
+  const scope = query.get('scope') ?? 'checkout';
+  if (scope !== 'checkout' && scope !== 'local') throw invalid('Invalid Git history scope.');
+  return scope;
+}
+
 /** Imports of older Azure activity, and the local Git history the graph shows. */
 export function historyRoutes({ store, historyImporter, checkoutGit, reset }: AppContext) {
   return {
@@ -18,7 +24,7 @@ export function historyRoutes({ store, historyImporter, checkoutGit, reset }: Ap
     },
     'GET /api/repos/:id/graph': async ({ params: { id }, query }) => {
       const repo = store.getEnabledRepo(id);
-      const page = await checkoutGit.history(repo, query.get('cursor'), store.listBranches(repo));
+      const page = await checkoutGit.history(repo, query.get('cursor'), store.listBranches(repo), graphScope(query));
       return withCommitActivity(
         page,
         store.commitActivity(
@@ -27,9 +33,9 @@ export function historyRoutes({ store, historyImporter, checkoutGit, reset }: Ap
         ),
       );
     },
-    'GET /api/repos/:id/graph/snapshot': async ({ params: { id } }) => {
+    'GET /api/repos/:id/graph/snapshot': async ({ params: { id }, query }) => {
       const repo = store.getEnabledRepo(id);
-      return await checkoutGit.historySnapshot(repo);
+      return await checkoutGit.historySnapshot(repo, graphScope(query));
     },
   } satisfies Partial<Handlers>;
 }
