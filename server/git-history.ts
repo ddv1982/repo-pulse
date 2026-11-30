@@ -10,8 +10,12 @@ import { conflict, invalid } from './errors.ts';
 const fullId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const pageSize = 50;
 
-const readOnlyGit = (run: GitRunner, path: string) => (args: string[], input?: string) =>
-  run(path, args, { guard: { GIT_ALLOW_PROTOCOL: '' }, ...(input === undefined ? {} : { input }) });
+const readOnlyGit = (run: GitRunner, path: string) => (args: string[], input?: string, maxBuffer?: number) =>
+  run(path, args, {
+    guard: { GIT_ALLOW_PROTOCOL: '' },
+    ...(input === undefined ? {} : { input }),
+    ...(maxBuffer === undefined ? {} : { maxBuffer }),
+  });
 
 async function readGraphRefs(run: ReturnType<typeof readOnlyGit>, defaultBranch: string | null | undefined, scope: GitGraphScope) {
   const [head, refs, shallow] = await Promise.all([
@@ -80,11 +84,11 @@ function switchBranch(
 const refKind = (name: string): GraphRef['kind'] =>
   name.startsWith('refs/heads/') ? 'local' : name.startsWith('refs/remotes/') ? 'remote' : 'tag';
 
-export async function readGitHistory(
+/** The refs a graph traversal starts from and labels its commits with, and the snapshot that names them. */
+export async function readGraphContext(
   run: GitRunner,
   path: string,
   defaultBranch: string | null | undefined,
-  cursor: string | null,
   switchable: SwitchableRefs = { remote: null, branches: new Set() },
   scope: GitGraphScope = 'checkout',
 ) {
@@ -111,14 +115,6 @@ export async function readGitHistory(
       [head, upstream?.id, base ? base.id : undefined, ...branchTips].filter((id): id is string => Boolean(id && fullId.test(id))),
     ),
   ];
-  const [, offsetText, version] = cursor?.match(/^(\d{1,8})\.([0-9a-f]{64})$/) ?? [];
-  const offset = Number(offsetText ?? 0);
-  if (cursor !== null && (!version || offset === 0 || offset % pageSize !== 0)) {
-    throw invalid('Invalid Git history page.');
-  }
-  if (version && version !== snapshot) {
-    throw conflict('Git references changed. Reload the graph to continue.', 'GRAPH_CHANGED');
-  }
 
   const locals = new Map(references.filter(ref => ref.name.startsWith('refs/heads/')).map(ref => [ref.name.slice(11), ref]));
   const labels = new Map<string, GraphRef[]>();
@@ -135,6 +131,28 @@ export async function readGitHistory(
     if (existing) existing.push(label);
     else labels.set(ref.id, [label]);
   }
+  return {
+    git,
+    tips,
+    labels,
+    summary: {
+      snapshot,
+      head,
+      branch: current ? branchName(current.name) : null,
+      upstream: upstream?.name.replace(/^refs\/(heads|remotes)\//, '') ?? null,
+      upstreamRef: upstream?.name ?? null,
+      shallow: shallow.trim() === 'true',
+    },
+  };
+}
+
+export type GraphCommit = Omit<GitHistoryPage['commits'][number], 'refs' | 'activity'>;
+
+/**
+ * Reads `count` commits after skipping `offset`, in the graph's order. If the message bodies exceed Git's output limit,
+ * the commits are read again without bodies, so subjects and authors stay available.
+ */
+export async function readCommits(git: ReturnType<typeof readOnlyGit>, tips: string[], offset: number, count: number, maxBuffer?: number) {
   const log = (bodies: boolean) =>
     tips.length
       ? git(
@@ -146,41 +164,61 @@ export async function readGitHistory(
             '--no-patch',
             '-z',
             `--format=%H%x00%P%x00%aN%x00%aE%x00%s${bodies ? '%x00%b' : ''}`,
-            `--max-count=${pageSize + 1}`,
+            `--max-count=${count + 1}`,
             `--skip=${offset}`,
             '--stdin',
           ],
           tips.join('\n') + '\n',
+          maxBuffer,
         )
       : '';
-  async function readPage() {
-    try {
-      return parseCommits(await log(true), labels, true);
-    } catch (error) {
-      // A large message must not make the graph or its subject and author search unavailable.
-      if (!(error instanceof Error) || !('code' in error) || error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw error;
-      return parseCommits(await log(false), labels, false);
-    }
+  try {
+    return parseCommits(await log(true), true, count);
+  } catch (error) {
+    // A large message must not make the graph or its subject and author search unavailable.
+    if (!(error instanceof Error) || !('code' in error) || error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw error;
+    return parseCommits(await log(false), false, count);
   }
-  const { commits, more } = await readPage();
+}
+
+export async function readGitHistory(
+  run: GitRunner,
+  path: string,
+  defaultBranch: string | null | undefined,
+  cursor: string | null,
+  switchable: SwitchableRefs = { remote: null, branches: new Set() },
+  scope: GitGraphScope = 'checkout',
+) {
+  const { git, tips, labels, summary } = await readGraphContext(run, path, defaultBranch, switchable, scope);
+  const { snapshot } = summary;
+  const [, offsetText, version] = cursor?.match(/^(\d{1,8})\.([0-9a-f]{64})$/) ?? [];
+  const offset = Number(offsetText ?? 0);
+  if (cursor !== null && (!version || offset === 0 || offset % pageSize !== 0)) {
+    throw invalid('Invalid Git history page.');
+  }
+  if (version && version !== snapshot) {
+    throw conflict('Git references changed. Reload the graph to continue.', 'GRAPH_CHANGED');
+  }
+  const { commits, more } = await readCommits(git, tips, offset, pageSize);
 
   return {
-    snapshot,
-    head,
-    branch: current ? branchName(current.name) : null,
-    upstream: upstream?.name.replace(/^refs\/(heads|remotes)\//, '') ?? null,
-    upstreamRef: upstream?.name ?? null,
-    shallow: shallow.trim() === 'true',
-    commits,
+    ...summary,
+    commits: commits.map(commit => labelCommit(commit, labels)),
     nextCursor: more ? `${offset + pageSize}.${snapshot}` : null,
   } satisfies GitHistoryPage;
 }
 
-function parseCommits(output: string, labels: Map<string, GraphRef[]>, bodies: boolean) {
+export const labelCommit = (commit: GraphCommit, labels: Map<string, GraphRef[]>): GitHistoryPage['commits'][number] => ({
+  ...commit,
+  refs: labels.get(commit.id) ?? [],
+  activity: [],
+});
+
+function parseCommits(output: string, bodies: boolean, count: number) {
   const fields = output.split('\0');
   const width = bodies ? 6 : 5;
-  const commits: GitHistoryPage['commits'] = [];
-  for (let i = 0; i + width < fields.length && commits.length < pageSize; i += width) {
+  const commits: GraphCommit[] = [];
+  for (let i = 0; i + width < fields.length && commits.length < count; i += width) {
     const [id, parents, author, authorEmail, subject, body] = fields.slice(i, i + width);
     if (!id || !fullId.test(id) || parents === undefined || author === undefined || authorEmail === undefined || subject === undefined) {
       throw new Error('Git returned unreadable commit history.');
@@ -192,16 +230,17 @@ function parseCommits(output: string, labels: Map<string, GraphRef[]>, bodies: b
       authorEmail,
       subject,
       ...(body === undefined ? {} : { body }),
-      refs: labels.get(id) ?? [],
-      activity: [],
     });
   }
 
-  return { commits, more: fields.length > pageSize * width + 1 };
+  return { commits, more: fields.length > count * width + 1 };
 }
 
 /** Adds the pull requests and builds that ran on a page's commits, as the graph lists them beside each commit. */
-export function withCommitActivity(page: GitHistoryPage, activity: { sha: string; event: ActivityEvent }[]) {
+export function withCommitActivity<Page extends Pick<GitHistoryPage, 'commits'>>(
+  page: Page,
+  activity: { sha: string; event: ActivityEvent }[],
+) {
   const commits = new Map(page.commits.map(commit => [commit.id, commit]));
   for (const { sha, event } of activity) {
     if (event.kind === 'pr' || event.kind === 'build') {

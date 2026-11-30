@@ -300,6 +300,7 @@ export const NOT_IN_DEMO = {
   'POST /api/reset': 'Demo data cannot be cleared. Start live mode to start from scratch.',
   'GET /api/repos/:id/graph': 'Demo repositories have no local Git history.',
   'GET /api/repos/:id/graph/snapshot': 'Demo repositories have no local Git history.',
+  'GET /api/repos/:id/graph/search': 'Demo repositories have no local Git history.',
   'GET /api/repos/:id/checkout/status': 'Demo checkouts have no local status.',
   'GET /api/repos/:id/checkout/branches': 'Demo checkouts have no local branches.',
   'POST /api/repos/:id/checkout': 'Demo checkouts cannot be updated.',
