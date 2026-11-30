@@ -10,11 +10,12 @@ import { conflict, invalid } from './errors.ts';
 const fullId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const pageSize = 50;
 
-const readOnlyGit = (run: GitRunner, path: string) => (args: string[], input?: string, maxBuffer?: number) =>
+const readOnlyGit = (run: GitRunner, path: string) => (args: string[], input?: string, maxBuffer?: number, signal?: AbortSignal) =>
   run(path, args, {
     guard: { GIT_ALLOW_PROTOCOL: '' },
     ...(input === undefined ? {} : { input }),
     ...(maxBuffer === undefined ? {} : { maxBuffer }),
+    ...(signal ? { signal } : {}),
   });
 
 async function readGraphRefs(run: ReturnType<typeof readOnlyGit>, defaultBranch: string | null | undefined, scope: GitGraphScope) {
@@ -152,7 +153,14 @@ export type GraphCommit = Omit<GitHistoryPage['commits'][number], 'refs' | 'acti
  * Reads `count` commits after skipping `offset`, in the graph's order. If the message bodies exceed Git's output limit,
  * the commits are read again without bodies, so subjects and authors stay available.
  */
-export async function readCommits(git: ReturnType<typeof readOnlyGit>, tips: string[], offset: number, count: number, maxBuffer?: number) {
+export async function readCommits(
+  git: ReturnType<typeof readOnlyGit>,
+  tips: string[],
+  offset: number,
+  count: number,
+  maxBuffer?: number,
+  signal?: AbortSignal,
+) {
   const log = (bodies: boolean) =>
     tips.length
       ? git(
@@ -170,6 +178,7 @@ export async function readCommits(git: ReturnType<typeof readOnlyGit>, tips: str
           ],
           tips.join('\n') + '\n',
           maxBuffer,
+          signal,
         )
       : '';
   try {
