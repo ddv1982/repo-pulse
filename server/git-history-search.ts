@@ -22,7 +22,8 @@ const MAX_CHUNK = 16_000;
 const BUFFER_PER_COMMIT = 16 * 1024;
 
 type Entry = GraphCommit & { lower: string; folded: string; tag: boolean; branch: boolean };
-type Index = { snapshot: string; commits: Entry[]; complete: boolean; bodiesMissing: boolean; busy: Promise<unknown> };
+/** `narrow` keeps an index to reads of `CHUNK_SIZE` once a larger read could not keep every message body. */
+type Index = { snapshot: string; commits: Entry[]; complete: boolean; bodiesMissing: boolean; narrow: boolean; busy: Promise<unknown> };
 /**
  * What a search asks for: text terms any of which may match, author names, and a Type filter. `linked` holds, for each
  * commit with a linked pull request or CI run, the Type values it has (`pr`, `build`, `status:<id>`).
@@ -143,7 +144,7 @@ export function createHistorySearch(run: GitRunner) {
       indexes.set(key, current);
       return current;
     }
-    const created: Index = { snapshot, commits: [], complete: false, bodiesMissing: false, busy: Promise.resolve() };
+    const created: Index = { snapshot, commits: [], complete: false, bodiesMissing: false, narrow: false, busy: Promise.resolve() };
     indexes.delete(key);
     indexes.set(key, created);
     // Two checkouts' indexes at most: the one shown and the one just left.
@@ -183,11 +184,19 @@ export function createHistorySearch(run: GitRunner) {
       const read = () => index.commits.length + staged.length;
       let readAny = false;
       while (!complete && found <= limit && read() < SEARCH_COMMIT_LIMIT && Date.now() < deadline) {
-        const count = Math.min(Math.max(CHUNK_SIZE, Math.min(read(), MAX_CHUNK)), SEARCH_COMMIT_LIMIT - read());
+        const size = index.narrow ? CHUNK_SIZE : Math.max(CHUNK_SIZE, Math.min(read(), MAX_CHUNK));
+        const count = Math.min(size, SEARCH_COMMIT_LIMIT - read());
         const { commits, more } = await readCommits(git, tips, read(), count, count * BUFFER_PER_COMMIT, signal);
+        const missing = commits.some(commit => commit.body === undefined);
+        // A larger read shares one allowance for message text, so long messages could cost the bodies of short ones
+        // after them; that range is read again in reads of CHUNK_SIZE, each with its own allowance.
+        if (missing && count > CHUNK_SIZE) {
+          index.narrow = true;
+          continue;
+        }
         readAny = true;
         // A commit whose own message exceeds Git's output limit is read without its body.
-        if (commits.some(commit => commit.body === undefined)) bodiesMissing = true;
+        if (missing) bodiesMissing = true;
         for (const commit of commits) {
           const item = entry(commit, labels.get(commit.id) ?? []);
           staged.push(item);
