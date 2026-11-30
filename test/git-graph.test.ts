@@ -801,3 +801,34 @@ test('a search of a checkout with no commits finishes at once', async t => {
   );
   assert.deepEqual([found.commits.length, found.complete, found.more], [0, true, false]);
 });
+
+test('a search reads a long history in a few growing reads, each commit once and in Git order', async t => {
+  const { local } = checkoutFixture(t);
+  const long = join(dirname(local), 'long');
+  git(dirname(local), 'init', '--initial-branch=main', long);
+  // 20,000 commits written in one fast-import stream, oldest first.
+  const commits = Array.from({ length: 20_000 }, (_, i) => {
+    const message = `Commit ${i}\n`;
+    return `commit refs/heads/main\nmark :${i + 1}\ncommitter Test <test@example.test> ${1_500_000_000 + i} +0000\ndata ${message.length}\n${message}${i ? `from :${i}\n` : ''}`;
+  });
+  execFileSync('git', ['-C', long, 'fast-import', '--quiet'], { input: commits.join('\n') + '\n' });
+  let reads = 0;
+  const run: GitRunner = (path, args, options) => {
+    if (args[0] === 'log') reads++;
+    return runGit(path, args, options);
+  };
+  const search = createHistorySearch(run);
+  const options = { scope: 'checkout' as const, limit: 50, switchable: { remote: null, branches: new Set<string>() } };
+  let found: GitHistorySearch | undefined;
+  for (let requests = 0; !found?.complete && requests < 20; requests++)
+    found = await search(long, 'main', { needles: parseSearchTerms('Commit 0'), names: [] }, options);
+  assert.equal(found?.complete, true);
+  assert.equal(found?.searched, 20_000);
+  // Reads of 2,000, 2,000, 4,000, 8,000 and the last 4,000, instead of ten reads of 2,000.
+  assert.equal(reads, 5);
+  // Every commit is read once and in order: the oldest is the only match, and nothing after it was skipped or repeated.
+  assert.deepEqual(
+    found?.commits.map(commit => commit.subject),
+    ['Commit 0'],
+  );
+});
