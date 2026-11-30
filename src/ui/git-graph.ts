@@ -1,5 +1,6 @@
 import type { GitGraphScope, GitHistoryActivity, GitHistoryPage, GitHistorySearch, GraphRef, Repository } from '../contract.ts';
-import { layoutGitGraph } from '../git-graph.ts';
+import { graphTypeLabel, isGraphType, layoutGitGraph } from '../git-graph.ts';
+import { WIDE_LAYOUT } from './breakpoints.ts';
 import { statusLabel, statusTone } from '../activity-text.ts';
 import { graphHighlights, parseGraphSearch, type Hits, type Range } from './git-graph-search.ts';
 import { ciTime, emptyHtml, fullDateTime, html } from './format.ts';
@@ -11,7 +12,7 @@ import type { Actions } from './actions.ts';
 import { action } from './actions.ts';
 
 /** A search's terms and names, as the server reads them, with the key that tells one search from another. */
-export type GraphSearchQuery = { search: string; people: string };
+export type GraphSearchQuery = { search: string; people: string; type: string };
 
 /**
  * The search results shown in place of the graph. `limit` is how many matches the reader asked to see; `searching`
@@ -96,7 +97,7 @@ export function createGitGraph({ read, find, render }: Options) {
     finding?.abort();
     const controller = new AbortController();
     finding = controller;
-    const key = JSON.stringify([query.search, query.people]);
+    const key = JSON.stringify([query.search, query.people, query.type]);
     // A continued search keeps showing what it found; a new one starts empty, as Activity does.
     const previous = resume && state.found?.key === key ? state.found.result : null;
     let snapshot = previous?.snapshot;
@@ -184,7 +185,7 @@ export function createGitGraph({ read, find, render }: Options) {
      */
     prepare(query: GraphSearchQuery) {
       finding?.abort();
-      const key = JSON.stringify([query.search, query.people]);
+      const key = JSON.stringify([query.search, query.people, query.type]);
       state = {
         ...state,
         found: { key, query, result: null, limit: SEARCH_PAGE, searching: true, stopped: false, changed: false, error: '' },
@@ -229,6 +230,27 @@ type GraphReturn = {
   revision: string;
 };
 
+const FILTERS_KEY = 'repo-pulse.graph-filters';
+type GraphFilters = { query: string; type: string; scope: GitGraphScope; filtersOpen: boolean | undefined };
+
+/** The filters this browser session last used on Git Graph; defaults when there are none or storage is unavailable. */
+function readGraphFilters(): GraphFilters {
+  const defaults: GraphFilters = { query: '', type: '', scope: 'checkout', filtersOpen: undefined };
+  try {
+    const value: unknown = JSON.parse(sessionStorage.getItem(FILTERS_KEY) ?? 'null');
+    if (!value || typeof value !== 'object') return defaults;
+    const { query, type, scope, filtersOpen } = value as Record<string, unknown>;
+    return {
+      query: typeof query === 'string' ? query : '',
+      type: typeof type === 'string' && isGraphType(type) ? type : '',
+      scope: scope === 'local' ? 'local' : 'checkout',
+      filtersOpen: typeof filtersOpen === 'boolean' ? filtersOpen : undefined,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
 /**
  * The Git Graph page: which repository it shows, the history loaded for it, the search and its current match, and the
  * place a graph link left. Rendering reads this state and starts no request; the history loads when the page is
@@ -245,6 +267,7 @@ export function createGraphController({
   readCheckout,
   currentView,
   onRepositoryChoice,
+  openMenu,
 }: {
   request: typeof import('../api.ts').request;
   page: HTMLElement;
@@ -259,8 +282,11 @@ export function createGraphController({
   currentView: () => () => boolean;
   /** Runs before a repository the reader picked replaces the shown one. */
   onRepositoryChoice: () => void;
+  /** The panel ID of the open toolbar menu, if any. */
+  openMenu: () => string | undefined;
 }) {
-  let graphScope: GitGraphScope = 'checkout';
+  const saved = readGraphFilters();
+  let graphScope: GitGraphScope = saved.scope;
   const history = createGitGraph({
     read: (id, cursor, signal) =>
       request('GET /api/repos/:id/graph', {
@@ -268,12 +294,13 @@ export function createGraphController({
         query: { cursor: cursor || undefined, scope: graphScope === 'local' ? graphScope : undefined },
         signal,
       }),
-    find: (id, { search, people, limit, snapshot }, signal) =>
+    find: (id, { search, people, type, limit, snapshot }, signal) =>
       request('GET /api/repos/:id/graph/search', {
         params: { id },
         query: {
           search: search || undefined,
           people: people || undefined,
+          type: type || undefined,
           limit: String(limit),
           snapshot,
           scope: graphScope === 'local' ? graphScope : undefined,
@@ -286,7 +313,10 @@ export function createGraphController({
   });
   /** The repository the reader picked, if any. */
   let chosenId = '';
-  let query = '';
+  let query = saved.query;
+  let type = saved.type;
+  /** Whether the Filters disclosure is open on a phone; wider screens always show the filters. */
+  let filtersOpen = saved.filtersOpen;
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
   let visit = 0;
   let back: GraphReturn | undefined;
@@ -305,24 +335,39 @@ export function createGraphController({
     return { repos, repo };
   }
 
-  /** Searches the shown history for the query in the search box, or shows the whole history when it is empty. */
+  /** The search the filters ask for, `null` when they show the whole history, or `undefined` while one is invalid. */
+  function filters(): GraphSearchQuery | null | undefined {
+    const parsed = parseGraphSearch(query);
+    if (parsed?.error) return undefined;
+    return parsed || type ? { search: parsed?.search ?? '', people: parsed?.people ?? '', type } : null;
+  }
+
+  /** Searches the shown history with the current filters, or shows the whole history when none is set. */
   function runSearch() {
     clearTimeout(searchTimer);
-    const parsed = parseGraphSearch(query);
-    void history.search(parsed && !parsed.error ? { search: parsed.search, people: parsed.people } : null);
+    void history.search(filters() ?? null);
+  }
+
+  /** Remembers the filters for this browser session, as Activity does. */
+  function saveFilters() {
+    try {
+      sessionStorage.setItem(FILTERS_KEY, JSON.stringify({ query, type, scope: graphScope, filtersOpen }));
+    } catch {
+      // Storage can be unavailable, as in a private window; the filters still apply to this page.
+    }
   }
 
   /** Loads the history of the repository the page shows, when that is not the one loaded; returns whether it changed. */
   function sync() {
     const changed = history.select(selection().repo);
-    if (changed && query) runSearch();
+    if (changed && filters()) runSearch();
     return changed;
   }
 
   /** Reads the history again from the top, and searches it again when a search is shown. */
   function reloadHistory() {
     void history.reload();
-    if (query) runSearch();
+    if (filters()) runSearch();
   }
 
   /** Checks whether the checkout moved under the loaded history; after a Git action, reloads it instead. */
@@ -372,11 +417,12 @@ export function createGraphController({
   /** The reader typed in the search box: search once they pause, as Activity does. */
   function search(value: string, debounce = true) {
     query = value;
+    saveFilters();
     clearTimeout(searchTimer);
-    const parsed = parseGraphSearch(value);
-    if (!debounce || !parsed || parsed.error) runSearch();
+    const next = filters();
+    if (!debounce || !next) runSearch();
     else {
-      history.prepare(parsed);
+      history.prepare(next);
       searchTimer = setTimeout(runSearch, 250);
     }
     render();
@@ -410,7 +456,13 @@ export function createGraphController({
     },
     render() {
       const { repos, repo } = selection();
-      return renderGitGraph(repos, repo, history.state, query, repo ? checkout(repo.id) : undefined, graphScope);
+      return renderGitGraph(
+        repos,
+        repo,
+        history.state,
+        { query, type, scope: graphScope, filtersOpen, openMenu: openMenu() ?? '' },
+        repo ? checkout(repo.id) : undefined,
+      );
     },
     /**
      * Shows the graph. Coming back from a detail a graph link opened, while the history and Activity are unchanged,
@@ -436,7 +488,7 @@ export function createGraphController({
       if (!restore) return false;
       // A search the reader was still typing when they left had not started; start it now.
       const found = history.state.found;
-      if (query && found && !found.result && !found.searching) runSearch();
+      if (filters() && found && !found.result && !found.searching) runSearch();
       void probe();
       const isCurrent = currentView();
       requestAnimationFrame(() => {
@@ -463,6 +515,11 @@ export function createGraphController({
     selectRepository,
     /** `/` on the graph focuses its search box, when the graph shows one. */
     focusSearch() {
+      if (document.getElementById('graph-filters')?.hidden) {
+        filtersOpen = true;
+        saveFilters();
+        render();
+      }
       const search = document.getElementById('graph-search');
       search?.focus();
       return Boolean(search);
@@ -486,7 +543,22 @@ export function createGraphController({
       'more-graph': () => {
         void history.more();
       },
-      'clear-graph-search': () => search('', false),
+      // Clear filter leaves the History scope alone, as Activity's leaves its repository scope.
+      'clear-graph-search': () => {
+        type = '';
+        search('', false);
+      },
+      'choose-graph-type': element => {
+        type = element.dataset.graphType ?? '';
+        saveFilters();
+        runSearch();
+        render();
+      },
+      'toggle-graph-filters': () => {
+        filtersOpen = !filtersOpen;
+        saveFilters();
+        render();
+      },
       'more-graph-matches': () => {
         void history.moreMatches();
       },
@@ -504,6 +576,7 @@ export function createGraphController({
       'choose-graph-scope': element => {
         if (!(element instanceof HTMLSelectElement)) return;
         graphScope = element.value === 'local' ? 'local' : 'checkout';
+        saveFilters();
         back = undefined;
         reloadHistory();
       },
@@ -517,6 +590,8 @@ export function createGraphController({
       | 'reload-graph'
       | 'more-graph'
       | 'clear-graph-search'
+      | 'choose-graph-type'
+      | 'toggle-graph-filters'
       | 'more-graph-matches'
       | 'continue-graph-search'
       | 'stop-graph-search'
@@ -544,6 +619,13 @@ function graphActivity(item: GitHistoryActivity) {
   return html`<a class="graph-link chip status-chip ${tone}" href="#event/${encodeURIComponent(item.id)}" title="${item.kind === 'build' ? `${item.title} · ${fullDateTime(item.time)}` : item.title}">${item.kind === 'build' ? 'CI' : 'PR'} · ${statusLabel(item.status)}${date === emptyHtml ? emptyHtml : html` · ${date}`}</a>`;
 }
 
+/** The Type choices the last first page offered, kept while the history reloads so the menu does not empty. */
+let lastOptions: string[] = [];
+function filterOptions(page: GitHistoryPage | null) {
+  if (page?.filterOptions) lastOptions = page.filterOptions;
+  return lastOptions;
+}
+
 const scopeText = (scope: GitGraphScope) => (scope === 'local' ? 'Checkout and all local branches' : 'Checkout, upstream and base');
 const plural = (count: number, word: string) =>
   `${count.toLocaleString('en')} ${word}${count === 1 ? '' : word.endsWith('h') ? 'es' : 's'}`;
@@ -568,37 +650,67 @@ function foundStatus({ result, searching, stopped, limit }: Found, scope: GitGra
   return parts.join(' · ');
 }
 
-function graphSearch(state: State, query: string, scope: GitGraphScope) {
-  const { page, found } = state;
+type FilterView = GraphFilters & { openMenu: string };
+
+/** The Type menu: one choice, as in Activity's Type menu, from the types this repository's history can match. */
+function graphTypeMenu(value: string, options: string[], open: boolean) {
+  const choices = [...new Set(['', ...options, value])];
+  return html`<div class="menu graph-type-menu"><button class="control" id="graph-type-toggle" type="button" data-active="${Boolean(value)}" aria-label="Commit type: ${graphTypeLabel(value)}" aria-haspopup="listbox" aria-expanded="${open}" aria-controls="graph-type-panel">${graphTypeLabel(value)} ▾</button><div class="menu-panel type-panel" id="graph-type-panel" role="listbox" aria-label="Commit type" ${open ? emptyHtml : html`hidden`}>${choices.map(key => html`<button class="type-option" type="button" role="option" id="graph-type-option-${key.replace(':', '-') || 'all'}" aria-selected="${value === key}" ${action('choose-graph-type')} data-graph-type="${key}" tabindex="-1"><span class="type-check" aria-hidden="true">${value === key ? '✓' : ''}</span>${graphTypeLabel(key)}</button>`)}</div></div>`;
+}
+
+/** What the shown commits cover: the search results' coverage, or how much unfiltered history is loaded. */
+function filterStatus({ page, found }: State, error: string, scope: GitGraphScope) {
+  if (error) return error;
+  if (found) return foundStatus(found, scope);
+  if (!page) return '';
+  return `${plural(page.commits.length, 'commit')} loaded · ${scopeText(scope)}${page.nextCursor ? ' · More history available' : ''}${page.shallow ? ' · Shallow checkout' : ''}`;
+}
+
+/** The one search action that applies now: stop a running search, load more matches, or continue a stopped one. */
+function searchAction(found: Found) {
+  const { result } = found;
+  if (found.searching)
+    return html`<button type="button" class="btn" id="graph-stop-search" ${action('stop-graph-search')}>Stop search</button>`;
+  if (result && result.commits.length >= found.limit)
+    return result.more && found.limit < SEARCH_MAX
+      ? html`<button type="button" class="btn" id="graph-more-matches" ${action('more-graph-matches')}>Load more matches</button>`
+      : emptyHtml;
+  return !result || result.more || found.error
+    ? html`<button type="button" class="btn" id="graph-continue-search" ${action('continue-graph-search')}>${found.error ? 'Retry search' : 'Continue search'}</button>`
+    : emptyHtml;
+}
+
+/** Activity's filter bar for the graph: search, Type and History, folded into the Filters disclosure on phones. */
+function graphFilters(state: State, view: FilterView, options: string[]) {
+  const { found } = state;
+  const { query, type, scope } = view;
   const changed = found ? found.changed : state.changed;
-  const parsed = parseGraphSearch(query);
-  const result = found?.result;
-  const status = parsed?.error
-    ? parsed.error
-    : found
-      ? foundStatus(found, scope)
-      : page
-        ? `${plural(page.commits.length, 'commit')} loaded · ${scopeText(scope)}${page.nextCursor ? ' · More history available' : ''}${page.shallow ? ' · Shallow checkout' : ''}`
-        : '';
-  const full = Boolean(found && result && result.commits.length >= found.limit);
-  const next =
-    !found || changed || parsed?.error
-      ? emptyHtml
-      : found.searching
-        ? html`<button type="button" class="btn" id="graph-stop-search" ${action('stop-graph-search')}>Stop search</button>`
-        : full
-          ? result?.more && found.limit < SEARCH_MAX
-            ? html`<button type="button" class="btn" id="graph-more-matches" ${action('more-graph-matches')}>Load more matches</button>`
-            : emptyHtml
-          : !result || result.more || found.error
-            ? html`<button type="button" class="btn" id="graph-continue-search" ${action('continue-graph-search')}>${found.error ? 'Retry search' : 'Continue search'}</button>`
-            : emptyHtml;
+  const error = parseGraphSearch(query)?.error ?? '';
+  const status = filterStatus(state, error, scope);
+  const next = !found || changed || error ? emptyHtml : searchAction(found);
+  const desktop = globalThis.matchMedia?.(WIDE_LAYOUT).matches ?? true;
+  const active = Number(Boolean(query)) + Number(Boolean(type));
+  // Clear filter leaves the History scope alone, so only the Filters count includes it.
+  const count = active + Number(scope === 'local');
+  const open = desktop || view.filtersOpen === true;
   return html`<div class="graph-search">
-    <div class="toolbar">
-      ${renderSearchInput('graph-search', 'Search commits', 'Search message, author, ref or SHA…', query, 'search-graph')}
-      ${query ? html`<div class="filter-actions"><button type="button" class="btn" id="graph-clear-search" ${action('clear-graph-search')}>Clear search</button>${next}</div>` : emptyHtml}
+    <div class="activity-filter-bar graph-filter-bar">
+      <button class="btn filters-toggle" id="graph-filters-toggle" ${action('toggle-graph-filters')} type="button"
+        aria-expanded="${open}" aria-controls="graph-filters">Filters${count ? ` · ${count}` : ''}</button>
+      <div class="filters-box" id="graph-filters" ${open ? emptyHtml : html`hidden`}>
+        <div class="toolbar">${renderSearchInput('graph-search', 'Search commits', 'Search message, author, ref or SHA…', query, 'search-graph')}
+          <div class="filter-actions">
+            ${graphTypeMenu(type, options, view.openMenu === 'graph-type-panel')}
+            <select class="control graph-scope-select" id="graph-scope" aria-label="History" data-active="${scope === 'local'}" ${action('choose-graph-scope')}>
+              <option value="checkout" ${scope === 'checkout' ? html`selected` : emptyHtml}>Current checkout</option>
+              <option value="local" ${scope === 'local' ? html`selected` : emptyHtml}>All local branches</option>
+            </select>
+            ${active ? html`<button type="button" class="btn" id="graph-clear-filters" ${action('clear-graph-search')}>Clear filter</button>` : emptyHtml}
+            ${next}
+          </div>
+        </div>${renderSearchHelp('graph-search', 'author names')}
+      </div>
     </div>
-    ${renderSearchHelp('graph-search', 'author names')}
     <div role="status" class="help graph-match-status">${status}</div>
   </div>`;
 }
@@ -695,19 +807,10 @@ function graphHeader(
   repo: Repository | undefined,
   { page, loading, changed }: State,
   checkout: CheckoutSnapshot | undefined,
-  scope: GitGraphScope,
 ) {
   return html`<header class="graph-toolbar">
       <div class="graph-heading"><h1>Git Graph</h1>${page && (changed || !checkout || checkout.branch !== page.branch || checkout.head !== page.head || page.shallow) ? html`<p class="graph-scope"><span class="graph-branch">${page.branch ?? (page.head ? 'Detached HEAD' : 'No commits yet')}</span>${page.upstream ? html` · <code>${page.upstream}</code>` : emptyHtml}${page.shallow ? ' · Shallow checkout' : ''}</p>` : emptyHtml}</div>
       ${repos.length ? html`<label class="graph-repo" for="graph-repo"><span>Repository</span><select class="control" id="graph-repo" ${action('choose-graph-repo')}>${repos.map(item => html`<option value="${item.id}" ${item.id === repo?.id ? html`selected` : emptyHtml}>${item.name} · ${item.project}</option>`)}</select></label>` : emptyHtml}
-      ${
-        repo?.localPath
-          ? html`<div class="graph-repo"><label for="graph-scope">History</label><select class="control" id="graph-scope" ${action('choose-graph-scope')}>
-        <option value="checkout" ${scope === 'checkout' ? html`selected` : emptyHtml}>Current checkout</option>
-        <option value="local" ${scope === 'local' ? html`selected` : emptyHtml}>Include all local branches</option>
-      </select></div>`
-          : emptyHtml
-      }
       ${repo?.localPath ? html`<button type="button" id="graph-reload" class="btn" ${action('reload-graph')} ${loading ? html`disabled` : emptyHtml}>Reload graph</button>` : emptyHtml}
     </header>`;
 }
@@ -716,10 +819,11 @@ export function renderGitGraph(
   repos: Repository[],
   repo: Repository | undefined,
   state: State,
-  query: string,
+  filters: Partial<FilterView> & { query: string },
   checkout?: CheckoutSnapshot,
-  scope: GitGraphScope = 'checkout',
 ) {
+  const view: FilterView = { type: '', scope: 'checkout', filtersOpen: undefined, openMenu: '', ...filters };
+  const { query } = view;
   const { page, loading, error, found } = state;
   const changed = found ? found.changed : state.changed;
   const parsed = parseGraphSearch(query);
@@ -728,19 +832,19 @@ export function renderGitGraph(
   const results = found?.result;
   const body = found
     ? html`${results?.commits.length ? historyRows(results, search, target) : emptyHtml}
-      ${results && !results.commits.length && !found.searching && !found.error ? html`<p class="graph-status graph-empty" role="status">No commits match this search${results.complete ? '' : ' in the history searched so far'}.</p>` : emptyHtml}
+      ${results && !results.commits.length && !found.searching && !found.error ? html`<p class="graph-status graph-empty" role="status">No commits match these filters${results.complete ? '' : ' in the history searched so far'}.</p>` : emptyHtml}
       ${found.error ? html`<p class="graph-status" role="alert">${found.error}</p>` : emptyHtml}`
     : html`${page?.commits.length ? historyRows(page, null, target) : emptyHtml}
       ${loading ? html`<p class="graph-status" role="status">Loading Git history…</p>` : emptyHtml}
       ${error ? html`<p class="graph-status" role="alert">${error}</p>` : emptyHtml}
       ${page?.nextCursor ? html`<div class="foot"><button type="button" id="graph-more" class="btn" ${action('more-graph')} ${loading || changed ? html`disabled` : emptyHtml}>${error ? 'Retry loading commits' : 'Load more commits'}</button></div>` : emptyHtml}`;
   return html`<section class="card git-graph" aria-label="Git Graph">
-    ${graphHeader(repos, repo, state, checkout, scope)}
+    ${graphHeader(repos, repo, state, checkout)}
     ${repo?.localPath ? renderCheckoutBar(repo.id, checkout) : emptyHtml}
     ${changed ? html`<p class="graph-status" role="status">Checkout changed. Reload the graph to see the current history.</p>` : emptyHtml}
     ${
       repo?.localPath
-        ? html`${graphSearch(state, query, scope)}${body}`
+        ? html`${graphFilters(state, view, filterOptions(page))}${body}`
         : html`<p class="graph-status">Link a local checkout in <a href="#repositories">Repositories</a> to view its commit history.</p>`
     }
   </section>`;

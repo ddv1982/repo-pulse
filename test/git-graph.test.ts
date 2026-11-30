@@ -161,6 +161,19 @@ test('a search reads older history until it finds matches and follows Activity s
   assert.equal(found.more, false);
   assert.ok(found.searched > 120);
 
+  // The Type filter narrows by the graph's columns, alone or with text.
+  const fix = present(found.commits[0]).id;
+  git(local, 'tag', 'v-fix', fix);
+  const typed = async (type: string, search = '') =>
+    (
+      await checkoutGit.searchHistory(repo, { ...query(search), type, linked: new Map([[fix, new Set(['pr', 'status:merged'])]]) }, options)
+    ).commits.map(commit => commit.id);
+  assert.deepEqual(await typed('tag'), [fix]);
+  assert.deepEqual(await typed('pr'), [fix]);
+  assert.deepEqual(await typed('status:merged', 'login'), [fix]);
+  assert.deepEqual(await typed('status:failed'), []);
+  assert.deepEqual(await typed('merge'), []);
+
   // Spaces belong to the term, as in Activity; commas separate terms, any of which may match.
   assert.equal((await checkoutGit.searchHistory(repo, query('fix timeout'), options)).commits.length, 0);
   assert.equal((await checkoutGit.searchHistory(repo, query('nothing, login'), options)).commits.length, 1);
@@ -319,7 +332,7 @@ test('a graph search asks again while history remains, and stopping it ignores t
     render: () => {},
   });
   graph.select(stub<Repository>({ id: 'orders', localPath: '/src/orders' }));
-  await graph.search({ search: 'login', people: '' });
+  await graph.search({ search: 'login', people: '', type: '' });
   assert.deepEqual(asked, [
     { limit: 50, snapshot: undefined },
     { limit: 50, snapshot: 'same' },
@@ -328,7 +341,7 @@ test('a graph search asks again while history remains, and stopping it ignores t
   assert.equal(graph.state.found?.searching, false);
   assert.equal(graph.state.found?.result?.searched, 6000);
 
-  const pending = graph.search({ search: 'other', people: '' });
+  const pending = graph.search({ search: 'other', people: '', type: '' });
   assert.equal(graph.state.found?.searching, true);
   assert.equal(graph.stopSearch(), true);
   await pending;
@@ -384,6 +397,7 @@ test('rendering Git Graph starts no request; entering it and a state answer that
     readCheckout: () => {},
     currentView: () => () => true,
     onRepositoryChoice: () => {},
+    openMenu: () => '',
   });
   graph.render();
   assert.deepEqual(requested, []);
