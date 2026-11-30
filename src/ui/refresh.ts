@@ -92,7 +92,7 @@ export function createRefreshController({
   request: typeof import('../api.ts').request;
   getView: () => View;
   /** Brings the navigation state in line with each state answer as it arrives: the repository scope and the saved filter. */
-  reconcile: (next: Pick<PageState, 'allRepos' | 'savedFilters'>) => void;
+  reconcile: (next: Pick<PageState, 'allRepos' | 'savedFilters' | 'savedGraphFilters'>) => void;
   onUpdate: (event: { metadata: string; force: boolean }) => void;
   onError: (error: Error, force: boolean) => void;
 }) {

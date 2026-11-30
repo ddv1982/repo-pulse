@@ -211,7 +211,26 @@ test('Git Graph shows a merged branch and exact CI links alongside the Activity 
   await page.getByRole('button', { name: 'Update “Merges”' }).click();
   await expect(page.getByText('Saved filter updated.')).toBeVisible();
   await expect(presets).toHaveAccessibleName('Saved filter: Merges');
+  // A reload keeps the saved filter in use, unmodified.
+  await page.reload();
+  await expect(presets).toHaveAccessibleName('Saved filter: Merges');
+  await expect.poll(shown).toEqual([`commit-${head}`]);
+  // A saved filter without a search or Type shows the whole history again, in its own History.
   await page.getByRole('button', { name: 'Clear filter', exact: true }).click();
+  await expect(rows).toHaveCount(3);
+  await page.getByLabel('History', { exact: true }).selectOption('local');
+  await page.getByRole('button', { name: 'Save filter…' }).click();
+  await page.getByRole('textbox', { name: 'Filter name' }).fill('All branches');
+  await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(presets).toHaveAccessibleName('Saved filter: All branches');
+  await presets.click();
+  await page.getByRole('option', { name: /^Merges/ }).click();
+  await expect.poll(shown).toEqual([`commit-${head}`]);
+  await presets.click();
+  await page.getByRole('option', { name: /^All branches/ }).click();
+  await expect(rows).toHaveCount(3);
+  await expect(page.getByLabel('History', { exact: true })).toHaveValue('local');
+  await page.getByLabel('History', { exact: true }).selectOption('checkout');
   await expect(rows).toHaveCount(3);
 
   // A match older than the first page is found without asking for older history.
