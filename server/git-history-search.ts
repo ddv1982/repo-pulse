@@ -61,11 +61,19 @@ export function graphLinks(commits: GraphCommit[], matches: Set<string>) {
       }
       continue;
     }
+    // A line to a parent that is shown is always drawn; only lines through hidden commits count toward the cap.
     const found = new Map<string, boolean>();
+    let passing = 0;
     for (const parent of commit.parents) {
+      if (!hidden(parent)) {
+        found.set(parent, false);
+        continue;
+      }
       for (const id of reach(parent)) {
-        if (found.size >= MAX_LINKS && !found.has(id)) break;
-        found.set(id, (found.get(id) ?? true) && hidden(parent));
+        if (found.has(id)) continue;
+        if (passing >= MAX_LINKS) break;
+        found.set(id, true);
+        passing++;
       }
     }
     links.set(

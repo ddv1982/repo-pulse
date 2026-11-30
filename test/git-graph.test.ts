@@ -239,6 +239,19 @@ test('search lines connect each match to its nearest matching ancestors across h
     // The last merge's second parent is beyond the commits read so far.
     { id: 'm20000', skipped: true },
   ]);
+  // The cap on lines through hidden commits never drops a line to a parent that is shown.
+  const tips = Array.from({ length: 40 }, (_, i) => `t${i}`);
+  const capped = graphLinks(
+    [
+      { id: 'merge', parents: ['hub', 'direct'], author: '', subject: '' },
+      { id: 'hub', parents: tips, author: '', subject: '' },
+      { id: 'direct', parents: [], author: '', subject: '' },
+      ...tips.map(id => ({ id, parents: [], author: '', subject: '' })),
+    ],
+    new Set(['merge', 'direct', ...tips]),
+  );
+  assert.deepEqual(capped.get('merge')?.at(-1), { id: 'direct', skipped: false });
+  assert.equal(capped.get('merge')?.filter(link => link.skipped).length, 32);
   // A dashed line to an ancestor that a solid lane already leads to keeps its own dashed lane.
   const shared = layoutGitGraph([
     { id: 'a', parents: ['c'] },
