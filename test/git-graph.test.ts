@@ -481,3 +481,42 @@ test('graph labels offer a switch only where the branch switch would accept it',
   git(local, 'remote', 'set-url', 'origin', 'https://user:secret@example.test/repo.git');
   assert.deepEqual(Object.values(await hints()).filter(Boolean), []);
 });
+
+test('a saved filter keeps its repository across a reload, even when the Activity scope already showed it', () => {
+  const stored = new Map<string, string>();
+  Object.defineProperty(globalThis, 'sessionStorage', {
+    configurable: true,
+    value: { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => stored.set(key, value) },
+  });
+  try {
+    const repos = ['alpha', 'beta'].map(id => stub<Repository>({ id, name: id, project: 'Shop', localPath: `/src/${id}` }));
+    const filter = {
+      id: 'beta-merges',
+      name: 'Beta merges',
+      filters: { search: '', people: '', type: 'merge', scope: 'checkout' as const, repoId: 'beta' },
+    };
+    const controller = (scope: string[] | null) =>
+      createGraphController({
+        request: fakeRequest(() => new Promise(() => {})),
+        page: stub<HTMLElement>({ addEventListener: () => {} }),
+        state: () => ({ enabledRepos: repos, activityRevision: '1', savedGraphFilters: [filter] }),
+        scope: () => scope,
+        isActive: () => true,
+        render: () => {},
+        checkout: () => undefined,
+        readCheckout: () => {},
+        currentView: () => () => true,
+        onRepositoryChoice: () => {},
+        openMenu: () => '',
+      });
+    const scoped = controller(['beta']);
+    assert.equal(scoped.selection().repo?.id, 'beta');
+    scoped.savedFilters.apply(filter);
+    const reloaded = controller(null);
+    assert.equal(reloaded.selection().repo?.id, 'beta');
+    assert.equal(reloaded.savedFilters.selectedId(), 'beta-merges');
+    assert.equal(reloaded.savedFilters.modified(filter.filters, reloaded.savedFilters.current()), false);
+  } finally {
+    Reflect.deleteProperty(globalThis, 'sessionStorage');
+  }
+});
