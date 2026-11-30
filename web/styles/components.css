@@ -2,7 +2,7 @@
 .search {
   width: 100%;
   max-width: 384px;
-  border: 1px solid var(--input);
+  border: 1px solid var(--field-border);
   background: var(--card);
   border-radius: var(--radius);
   padding: 0 var(--space-3);

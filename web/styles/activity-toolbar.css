@@ -143,9 +143,6 @@
   align-items: center;
   margin: 0 0 var(--space-4);
 }
-:root:not(.dark) .toolbar .search:not(:focus) {
-  border-color: color-mix(in srgb, var(--muted-foreground) 70%, var(--primary));
-}
 :root:not(.dark) .search-help {
   color: var(--foreground-soft);
 }
@@ -193,8 +190,7 @@
     #repo-toggle[data-active='true'],
     #unread-only[aria-pressed='true']
   ) {
-  background-color: var(--active-filter-fill, color-mix(in srgb, var(--primary) 10%, var(--card)));
-  background-image: var(--chrome-sheen, none);
+  background: color-mix(in srgb, var(--primary) 10%, var(--card));
 }
 /* Saved filters follow the filters they save, at the end of the row. */
 .saved-filters {
