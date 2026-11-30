@@ -56,6 +56,7 @@ const refresh = createRefreshController({
   reconcile(next) {
     navigation.reconcileRepositories(next.allRepos);
     if (ui.savedFilterId && !next.savedFilters.some(filter => filter.id === ui.savedFilterId)) ui.savedFilterId = '';
+    graph.reconcileSavedFilters(next.savedGraphFilters);
   },
   onUpdate({ metadata, force }) {
     if (!refresh.state.demo) void connection.check();
@@ -200,7 +201,17 @@ function refreshTarget(force: boolean) {
 
 const actions: Actions<ActionName> = {
   ...activity.actions,
-  ...createSavedFilterActions(shell, activity.applySavedFilter),
+  ...createSavedFilterActions(shell, activity.applySavedFilter, {
+    ...graph.savedFilters,
+    label: 'Git Graph',
+    apply(filter) {
+      const unavailable = graph.savedFilters.apply(filter);
+      feedback.toast(`Applied “${filter.name}”.${unavailable ? ' Its repository is unavailable.' : ''}`);
+    },
+    create: (name, filters) => request('POST /api/graph-filters', { body: { name, filters } }),
+    update: (id, body) => request('PATCH /api/graph-filters/:id', { params: { id }, body }),
+    remove: id => request('DELETE /api/graph-filters/:id', { params: { id } }),
+  }),
   ...detail.actions,
   ...graph.actions,
   ...repositories.actions,

@@ -37,7 +37,20 @@ export function isSavedFilterModified(saved: ActivityFilters, current: ActivityF
   return JSON.stringify(normalized(saved)) !== JSON.stringify(normalized(current));
 }
 
-export function renderSavedFilters(filters: SavedActivityFilter[], selectedId: string, modified: boolean, openMenu: string = '') {
+/** How a page describes its saved filters: a line under each name, and what choosing one restores. */
+type SavedFilterText<F> = { subtitle: (filters: F) => string; help: string };
+const activityText: SavedFilterText<ActivityFilters> = {
+  subtitle: filters => (filters.view === 'all' ? 'All activity' : 'Unread only'),
+  help: 'Choosing a saved filter also restores its unread setting and repository scope.',
+};
+
+export function renderSavedFilters<F = ActivityFilters>(
+  filters: { id: string; name: string; filters: F }[],
+  selectedId: string,
+  modified: boolean,
+  openMenu: string = '',
+  text: SavedFilterText<F> = activityText as unknown as SavedFilterText<F>,
+) {
   const panel = (id: string) => (openMenu === id ? emptyHtml : html`hidden`);
   const selected = filters.find(filter => filter.id === selectedId);
   const title = selected?.name ?? 'Saved filters';
@@ -48,11 +61,11 @@ export function renderSavedFilters(filters: SavedActivityFilter[], selectedId: s
         ? html`<div class="menu saved-filter-menu">
       <button class="control saved-filter-toggle" id="saved-filter-toggle" type="button" aria-haspopup="listbox"
         aria-expanded="${openMenu === 'saved-filter-panel'}" aria-controls="saved-filter-panel" aria-describedby="saved-filter-help" aria-label="${label}" title="${title}"><span>${title}</span>${modified ? html`<small>Modified</small>` : emptyHtml} ▾</button>
-      <span class="sr" id="saved-filter-help">Choosing a saved filter also restores its unread setting and repository scope.</span>
+      <span class="sr" id="saved-filter-help">${text.help}</span>
       <div class="menu-panel type-panel saved-filter-panel" id="saved-filter-panel" role="listbox" aria-label="Saved filters" ${panel('saved-filter-panel')}>
         ${filters.map(
           filter => html`<button class="type-option" type="button" role="option" id="saved-filter-option-${filter.id}" aria-selected="${filter.id === selected?.id}"
-          ${action('apply-saved-filter')} data-preset="${filter.id}" tabindex="-1"><span class="type-check" aria-hidden="true">${filter.id === selected?.id ? '✓' : ''}</span><span>${filter.name}<small class="help">${filter.filters.view === 'all' ? 'All activity' : 'Unread only'}</small></span></button>`,
+          ${action('apply-saved-filter')} data-preset="${filter.id}" tabindex="-1"><span class="type-check" aria-hidden="true">${filter.id === selected?.id ? '✓' : ''}</span><span>${filter.name}<small class="help">${text.subtitle(filter.filters)}</small></span></button>`,
         )}
       </div>
     </div>`

@@ -4,7 +4,7 @@ import type { AzureProvider } from '../azure-client.ts';
 import type { createAzureCli } from '../azure-cli.ts';
 import type { createHistoryImporter } from '../history-import.ts';
 import type { createCheckoutGit } from '../checkout-git.ts';
-import type { createSavedActivityFilters } from '../saved-activity-filters.ts';
+import type { createSavedActivityFilters, createSavedGraphFilters } from '../saved-activity-filters.ts';
 import type { Discovery, FoldersResponse, RefreshStatus, SyncEngineStatus } from '../../src/contract.ts';
 
 /** The Azure reads the routes make. Live mode passes the Azure client and demo mode passes demoProvider. */
@@ -41,6 +41,7 @@ export type AppContext = {
   browse: (input: unknown) => Promise<FoldersResponse>;
   checkoutGit: ReturnType<typeof createCheckoutGit>;
   savedFilters: ReturnType<typeof createSavedActivityFilters>;
+  savedGraphFilters: ReturnType<typeof createSavedGraphFilters>;
   onStateRead: () => void;
   startedAt: number;
   reset: Reset;

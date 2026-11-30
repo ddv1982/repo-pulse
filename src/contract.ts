@@ -269,6 +269,9 @@ export type HistoryImportJob = {
 
 export type ActivityFilters = { search: string; people: string; kind: string; repoIds: string[] | null; view: 'new' | 'all' };
 export type SavedActivityFilter = { id: string; name: string; filters: ActivityFilters };
+/** A saved Git Graph filter: its search split as Activity splits it, its Type and History, and its repository. */
+export type GraphFilterSet = { search: string; people: string; type: string; scope: GitGraphScope; repoId: string | null };
+export type SavedGraphFilter = { id: string; name: string; filters: GraphFilterSet };
 
 // Repository discovery
 
@@ -391,6 +394,7 @@ export type StateResponse = {
   jobs: HistoryImportJob[];
   activityRevision: string;
   savedFilters: SavedActivityFilter[];
+  savedGraphFilters: SavedGraphFilter[];
   settings: { refreshEnabled: boolean; refreshResumedAt: number | null };
   syncStatus: SyncStatusReport;
   demo: boolean;
@@ -545,6 +549,9 @@ export const ROUTES = {
   'POST /api/activity-filters': route<SavedActivityFilter, { name: string; filters: ActivityFilters }>(201),
   'PATCH /api/activity-filters/:id': route<SavedActivityFilter, { name: string } | { filters: ActivityFilters }>(200),
   'DELETE /api/activity-filters/:id': route<OkResponse>(200),
+  'POST /api/graph-filters': route<SavedGraphFilter, { name: string; filters: GraphFilterSet }>(201),
+  'PATCH /api/graph-filters/:id': route<SavedGraphFilter, { name: string } | { filters: GraphFilterSet }>(200),
+  'DELETE /api/graph-filters/:id': route<OkResponse>(200),
   'POST /api/ack': route<OkResponse & { changedIds: string[] }, { ids: string[]; seen?: boolean }>(200),
   'POST /api/refresh': route<RefreshResponse, { repoIds?: string[]; retrySignIn?: boolean }>(202),
   'POST /api/reset': route<ResetResponse, Record<string, never>>(202),
