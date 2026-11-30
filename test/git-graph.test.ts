@@ -801,3 +801,119 @@ test('a search of a checkout with no commits finishes at once', async t => {
   );
   assert.deepEqual([found.commits.length, found.complete, found.more], [0, true, false]);
 });
+
+/** A history of `length` commits written in one fast-import stream; `message(i)` names the i-th newest. */
+function longHistory(t: Pick<import('node:test').TestContext, 'after'>, length: number, message: (newest: number) => string) {
+  const { local } = checkoutFixture(t);
+  const path = join(dirname(local), 'long');
+  git(dirname(local), 'init', '--initial-branch=main', path);
+  const commits = Array.from({ length }, (_, i) => {
+    const text = message(length - 1 - i) + '\n';
+    return `commit refs/heads/main\nmark :${i + 1}\ncommitter Test <test@example.test> ${1_500_000_000 + i} +0000\ndata ${Buffer.byteLength(text)}\n${text}${i ? `from :${i}\n` : ''}`;
+  });
+  execFileSync('git', ['-C', path, 'fast-import', '--quiet'], { input: commits.join('\n') + '\n' });
+  return path;
+}
+
+const searchOptions = { scope: 'checkout' as const, limit: 50, switchable: { remote: null, branches: new Set<string>() } };
+
+test('a search reads a long history in a few growing reads that follow on from each other', async t => {
+  const path = longHistory(t, 20_000, newest => `Commit ${newest}`);
+  const reads: [number, number, number][] = [];
+  const run: GitRunner = (path, args, options) => {
+    const value = (name: string) => Number(args.find(arg => arg.startsWith(`--${name}=`))?.split('=')[1]);
+    if (args[0] === 'log') reads.push([value('skip'), value('max-count'), options?.maxBuffer ?? 0]);
+    return runGit(path, args, options);
+  };
+  const search = createHistorySearch(run);
+  let found: GitHistorySearch | undefined;
+  for (let requests = 0; !found?.complete && requests < 20; requests++)
+    found = await search(path, 'main', { needles: parseSearchTerms('Commit 19999'), names: [] }, searchOptions);
+  assert.equal(found?.complete, true);
+  assert.equal(found?.searched, 20_000);
+  // Reads of 2,000, 2,000, 4,000, 8,000 and 16,000, which reaches the end, instead of ten reads of 2,000; each asks for one more
+  // commit than it keeps, to see whether history continues. A read of 2,000 keeps its 32 MiB of output, and larger reads
+  // as much for each 2,000 commits.
+  const MiB = 1024 * 1024;
+  assert.deepEqual(reads, [
+    [0, 2001, 32 * MiB],
+    [2000, 2001, 32 * MiB],
+    [4000, 4001, 64 * MiB],
+    [8000, 8001, 128 * MiB],
+    [16000, 16001, 256 * MiB],
+  ]);
+  assert.deepEqual(
+    found?.commits.map(commit => commit.subject),
+    ['Commit 19999'],
+  );
+});
+
+test('long messages early in a large read do not cost the bodies of short messages later in it', async t => {
+  // Newest first: 4,000 short messages, 65 long ones, then short ones; one at 6,500 has the searched text in its body.
+  const path = longHistory(t, 8_000, newest =>
+    newest >= 4000 && newest < 4065 ? 'Long' : newest === 6500 ? 'Short\n\nneedle in the body' : 'Short',
+  );
+  // Each long message is a MiB, as a generated changelog can be; the runner keeps Git's output limit.
+  const pad = 'x'.repeat(1024 * 1024);
+  const run: GitRunner = async (path, args, options) => {
+    const output = await runGit(path, args, args[0] === 'log' ? { ...options, maxBuffer: Infinity } : options);
+    if (args[0] !== 'log' || !args.some(arg => arg.endsWith('%x00%b'))) return output;
+    const padded = output.split('\0Long\0').join(`\0Long\0${pad}`);
+    if (padded.length > (options?.maxBuffer ?? Infinity))
+      throw Object.assign(new Error('maxBuffer exceeded'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' });
+    return padded;
+  };
+  const search = createHistorySearch(run);
+  let found: GitHistorySearch | undefined;
+  for (let requests = 0; !found?.complete && requests < 20; requests++)
+    found = await search(path, 'main', { needles: parseSearchTerms('needle in the body'), names: [] }, searchOptions);
+  assert.equal(found?.complete, true);
+  assert.deepEqual(
+    found?.commits.map(commit => commit.subject),
+    ['Short'],
+  );
+  assert.equal(found?.bodiesMissing, true, 'some long messages lose their bodies, as before');
+});
+
+test('a history change during a larger read that loses message bodies is reported, even when it was the only read', async t => {
+  const path = longHistory(t, 8_000, newest => (newest >= 4000 && newest < 4065 ? 'Long' : 'Short'));
+  const pad = 'x'.repeat(1024 * 1024);
+  let reads = 0;
+  const run: GitRunner = async (path, args, options) => {
+    const output = await runGit(path, args, args[0] === 'log' ? { ...options, maxBuffer: Infinity } : options);
+    if (args[0] !== 'log' || !args.some(arg => arg.endsWith('%x00%b'))) return output;
+    reads++;
+    // The second read uses up the first request's time, so the next request starts with the read of 4,000.
+    if (reads === 2) t.mock.timers.tick(1100);
+    if (args.includes('--max-count=4001') && reads === 3) {
+      // The branch moves while that read runs, and the read outlasts its request's time.
+      const tree = git(path, 'rev-parse', 'main^{tree}');
+      const next = git(
+        path,
+        '-c',
+        'user.email=test@example.test',
+        '-c',
+        'user.name=Test',
+        'commit-tree',
+        tree,
+        '-p',
+        'main',
+        '-m',
+        'Moved',
+      );
+      git(path, 'update-ref', 'refs/heads/main', next);
+      t.mock.timers.tick(1100);
+    }
+    const padded = output.split('\0Long\0').join(`\0Long\0${pad}`);
+    if (padded.length > (options?.maxBuffer ?? Infinity))
+      throw Object.assign(new Error('maxBuffer exceeded'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' });
+    return padded;
+  };
+  // The clock moves only where the test says, so a slow machine cannot end a request early.
+  t.mock.timers.enable({ apis: ['Date'], now: 1_700_000_000_000 });
+  const search = createHistorySearch(run);
+  const query = { needles: parseSearchTerms('nothing matches'), names: [] };
+  const first = await search(path, 'main', query, searchOptions);
+  assert.equal(first.searched, 4000);
+  await assert.rejects(search(path, 'main', query, searchOptions), { code: 'GRAPH_CHANGED' });
+});
