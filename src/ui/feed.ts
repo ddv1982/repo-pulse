@@ -62,7 +62,6 @@ function filterControls(ui: FeedView & { savedFilterId: string }, state: PageSta
   return html`<div class="activity-filter-bar">
     <button class="btn filters-toggle" id="activity-filters-toggle" ${action('toggle-activity-filters')} type="button"
       aria-expanded="${open}" aria-controls="activity-filters">Filters${count ? ` · ${count}` : ''}</button>
-    ${renderSavedFilters(presets, ui.savedFilterId, modified, ui.openMenu)}
     <div class="filters-box" id="activity-filters" ${open ? emptyHtml : html`hidden`}>
       <div class="toolbar">${renderSearchInput('feed-search', 'Search activity', 'Search branch, commit, person or repository…', ui.search, 'search-activity')}
         <div class="filter-actions">
@@ -73,6 +72,7 @@ function filterControls(ui: FeedView & { savedFilterId: string }, state: PageSta
         </div>
       </div>${renderSearchHelp('feed-search', 'names only')}
     </div>
+    ${renderSavedFilters(presets, ui.savedFilterId, modified, ui.openMenu)}
   </div>`;
 }
 

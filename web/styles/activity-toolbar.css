@@ -160,11 +160,17 @@
   display: none;
 }
 .filters-box {
-  flex: 1;
+  /* Sized to its controls on one line, so saved filters wrap below them rather than beside a wrapped search row. */
+  flex: 1 1 max-content;
   min-width: min(100%, 26rem);
 }
 .filters-box .toolbar {
   margin-bottom: 0;
+}
+/* A definite width, so the row's one-line size counts the search box as drawn. */
+.filters-box .search {
+  width: 384px;
+  max-width: 100%;
 }
 .filter-actions {
   display: flex;
@@ -190,12 +196,20 @@
   background-color: var(--active-filter-fill, color-mix(in srgb, var(--primary) 10%, var(--card)));
   background-image: var(--chrome-sheen, none);
 }
+/* Saved filters follow the filters they save, at the end of the row. */
 .saved-filters {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+  justify-content: flex-end;
   min-width: 0;
+  margin-inline-start: auto;
+}
+/* At the end of the row, the saved filter list opens leftward so it stays on screen. */
+.saved-filter-panel {
+  left: auto;
+  right: 0;
 }
 .saved-filter-toggle {
   display: flex;
@@ -205,6 +219,8 @@
 }
 .saved-filter-menu {
   min-width: 0;
+  /* As wide as its toggle, so the list opens from the toggle's edge. */
+  max-width: min(100%, 13rem);
 }
 .saved-filter-toggle span,
 .saved-filter-update {
@@ -276,6 +292,7 @@
   }
   .saved-filters {
     flex: 1;
+    justify-content: flex-start;
     position: relative;
   }
   .saved-filters .menu {
@@ -284,6 +301,10 @@
   .saved-filters .menu-panel {
     top: 100%;
     width: min(200px, 100%);
+  }
+  .saved-filter-panel {
+    left: 0;
+    right: auto;
   }
   .saved-filter-actions-panel {
     left: auto;
