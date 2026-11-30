@@ -1137,7 +1137,10 @@ test('Git Graph chips name each status from its ID and take the Activity tone', 
     nextCursor: null,
     commits: [{ id: 'a'.repeat(40), parents: [], author: 'Ann', subject: 'Release', refs: [], activity: items }],
   });
-  const doc = parse(t, renderGitGraph([repo], repo, { repoId: 'orders', path: '/work/orders', page, loading: false, error: '' }, ''));
+  const doc = parse(
+    t,
+    renderGitGraph([repo], repo, { repoId: 'orders', path: '/work/orders', page, options: [], loading: false, error: '' }, { query: '' }),
+  );
   const chip = (id: string) => one(doc, `.graph-link[href="#event/${id}"]`);
   const expected: [string, string, string[]][] = [
     ['merged-pr', 'PR · Merged', ['merged', 'ok']],

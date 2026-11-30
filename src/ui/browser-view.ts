@@ -25,10 +25,17 @@ export function replacementFocus(id: string) {
   const checkoutAction = /^checkout-(?:switch-target|check|pull|switch)-(.+)$/.exec(id);
   if (checkoutAction) return document.getElementById(`checkout-state-${checkoutAction[1]}`);
   if (id === 'activity-branch-action') return checked(document.querySelector('.checkout-bar'), HTMLElement, '.checkout-bar');
-  if (['graph-clear-search', 'graph-stop-search', 'graph-more-matches', 'graph-continue-search'].includes(id))
+  if (['graph-clear-filters', 'graph-stop-search', 'graph-more-matches', 'graph-continue-search'].includes(id))
     return document.getElementById('graph-search');
   // A graph branch label leaves or stops being a button after a switch; the checkout bar reports the result.
   if (id.startsWith('graph-ref-')) return document.querySelector<HTMLElement>('.git-graph .checkout-bar');
+  // As on Activity: the graph's Type menu sits in the Filters disclosure below 640px, and its toggle hides above it.
+  if (id === 'graph-type-toggle' || id.startsWith('graph-type-option-')) {
+    const trigger = document.getElementById('graph-type-toggle');
+    return trigger?.checkVisibility() ? trigger : document.getElementById('graph-filters-toggle');
+  }
+  if (id === 'graph-filters-toggle') return document.getElementById('graph-search');
+  if (id === 'graph-search' || id === 'graph-scope') return document.getElementById('graph-filters-toggle');
   const filterTrigger =
     id === 'kind-toggle' || id.startsWith('kind-option-') || id.startsWith('summary-ci-')
       ? 'kind-toggle'

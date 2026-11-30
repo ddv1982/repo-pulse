@@ -3,7 +3,7 @@
 // matching commits and the lines that connect them. A search uses Activity's rules: commas separate terms and any term
 // may match; People matches author names.
 import type { GitRunner } from './git.ts';
-import type { GitGraphScope, GitHistorySearch, GraphLink } from '../src/contract.ts';
+import type { GitGraphScope, GitHistorySearch, GraphLink, GraphRef } from '../src/contract.ts';
 import { foldSearchText, matchesPersonName } from '../src/search-terms.ts';
 import { conflict } from './errors.ts';
 import { labelCommit, readCommits, readGraphContext, type GraphCommit, type SwitchableRefs } from './git-history.ts';
@@ -16,18 +16,36 @@ const CHUNK_SIZE = 2000;
 /** Output allowed for one chunk; a chunk over it is read again without message bodies. */
 const CHUNK_BUFFER = 32 * 1024 * 1024;
 
-type Entry = GraphCommit & { lower: string; folded: string };
+type Entry = GraphCommit & { lower: string; folded: string; tag: boolean; branch: boolean };
 type Index = { snapshot: string; commits: Entry[]; complete: boolean; bodiesMissing: boolean; busy: Promise<unknown> };
-export type GraphQuery = { needles: string[]; names: string[] };
+/**
+ * What a search asks for: text terms any of which may match, author names, and a Type filter. `linked` holds, for each
+ * commit with a linked pull request or CI run, the Type values it has (`pr`, `build`, `status:<id>`).
+ */
+export type GraphQuery = { needles: string[]; names: string[]; type?: string; linked?: ReadonlyMap<string, ReadonlySet<string>> };
 
 /** The text a search term can match: SHA, subject, author, email, message body and ref labels, one field per line. */
-function entry(commit: GraphCommit, refs: string[]): Entry {
-  const fields = [commit.id, commit.subject, commit.author, commit.authorEmail ?? '', commit.body ?? '', ...refs];
+function entry(commit: GraphCommit, refs: GraphRef[]): Entry {
+  const fields = [commit.id, commit.subject, commit.author, commit.authorEmail ?? '', commit.body ?? '', ...refs.map(ref => ref.label)];
   const lower = fields.join('\n').toLowerCase();
-  return { ...commit, lower, folded: foldSearchText(lower) };
+  return {
+    ...commit,
+    lower,
+    folded: foldSearchText(lower),
+    tag: refs.some(ref => ref.kind === 'tag'),
+    branch: refs.some(ref => ref.kind !== 'tag'),
+  };
 }
 
-export function matchesGraphQuery(commit: Entry, { needles, names }: GraphQuery) {
+function matchesType(commit: Entry, type: string, linked: GraphQuery['linked']) {
+  if (type === 'tag') return commit.tag;
+  if (type === 'branch') return commit.branch;
+  if (type === 'merge') return commit.parents.length > 1;
+  return linked?.get(commit.id)?.has(type) ?? false;
+}
+
+export function matchesGraphQuery(commit: Entry, { needles, names, type, linked }: GraphQuery) {
+  if (type && !matchesType(commit, type, linked)) return false;
   if (names.length && !matchesPersonName(commit.author, names)) return false;
   return !needles.length || needles.some(needle => commit.lower.includes(needle) || commit.folded.includes(foldSearchText(needle)));
 }
@@ -122,10 +140,7 @@ export function createHistorySearch(run: GitRunner) {
         // Git's output limit can force a chunk to be read without message bodies.
         if (commits.some(commit => commit.body === undefined)) index.bodiesMissing = true;
         for (const commit of commits) {
-          const item = entry(
-            commit,
-            (labels.get(commit.id) ?? []).map(ref => ref.label),
-          );
+          const item = entry(commit, labels.get(commit.id) ?? []);
           index.commits.push(item);
           if (matchesGraphQuery(item, query)) found++;
         }
@@ -143,7 +158,7 @@ export function createHistorySearch(run: GitRunner) {
     const capped = !index.complete && index.commits.length >= SEARCH_COMMIT_LIMIT;
     return {
       ...summary,
-      commits: shown.map(({ lower: _lower, folded: _folded, ...commit }) => ({
+      commits: shown.map(({ lower: _lower, folded: _folded, tag: _tag, branch: _branch, ...commit }) => ({
         ...labelCommit(commit, labels),
         links: links.get(commit.id) ?? [],
       })),

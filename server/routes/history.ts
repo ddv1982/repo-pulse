@@ -1,9 +1,32 @@
+import type { GitHistoryPage } from '../../src/contract.ts';
+import type { ActivityEvent } from '../../src/activity.ts';
+import { activityStatusId } from '../../src/activity-text.ts';
+import { isGraphType } from '../../src/git-graph.ts';
 import { conflict, invalid, notInDemo } from '../errors.ts';
 import { PEOPLE_LIMIT_MESSAGE, parseSearchTerms, peopleNames } from '../../src/search-terms.ts';
 import { NOT_IN_DEMO } from '../demo.ts';
 import { withCommitActivity } from '../git-history.ts';
 import type { Handlers } from '../http.ts';
 import type { AppContext } from './context.ts';
+
+/** For each commit with a linked pull request or CI run, the Type filter values it has. */
+function linkedTypes(activity: { sha: string; event: ActivityEvent }[]) {
+  const linked = new Map<string, Set<string>>();
+  for (const { sha, event } of activity) {
+    if (event.kind !== 'pr' && event.kind !== 'build') continue;
+    const types = linked.get(sha) ?? new Set<string>();
+    types.add(event.kind).add(`status:${activityStatusId(event)}`);
+    linked.set(sha, types);
+  }
+  return linked;
+}
+
+/** The Type filter values the graph offers: linked kinds and statuses that occur, then the graph's own columns. */
+function filterOptions(linked: Map<string, Set<string>>) {
+  const present = new Set([...linked.values()].flatMap(types => [...types]));
+  const statuses = [...present].filter(type => type.startsWith('status:')).sort();
+  return [...['pr', 'build'].filter(kind => present.has(kind)), ...statuses, 'tag', 'branch', 'merge'];
+}
 
 function graphScope(query: URLSearchParams) {
   const scope = query.get('scope') ?? 'checkout';
@@ -25,7 +48,9 @@ export function historyRoutes({ store, historyImporter, checkoutGit, reset }: Ap
     },
     'GET /api/repos/:id/graph': async ({ params: { id }, query }) => {
       const repo = store.getEnabledRepo(id);
-      const page = await checkoutGit.history(repo, query.get('cursor'), store.listBranches(repo), graphScope(query));
+      const cursor = query.get('cursor');
+      const page: GitHistoryPage = await checkoutGit.history(repo, cursor, store.listBranches(repo), graphScope(query));
+      if (!cursor) page.filterOptions = filterOptions(linkedTypes(store.commitActivity(repo.id)));
       return withCommitActivity(
         page,
         store.commitActivity(
@@ -42,19 +67,31 @@ export function historyRoutes({ store, historyImporter, checkoutGit, reset }: Ap
       if (!names) throw invalid(PEOPLE_LIMIT_MESSAGE);
       const limit = Number(query.get('limit') || 50);
       if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw invalid('Choose a result count from 1 to 1000.');
+      const type = query.get('type') ?? '';
+      if (!isGraphType(type)) throw invalid('Choose a commit type from the list.');
       const snapshot = query.get('snapshot') ?? '';
       if (snapshot && !/^[0-9a-f]{64}$/.test(snapshot)) throw invalid('Invalid Git history snapshot.');
+      const scope = graphScope(query);
+      // PR, CI and status types match the repository's linked activity; the badges show the same read, so a CI run that
+      // finishes during the search cannot leave a row whose badges disagree with the filter.
+      const activity = type && !['tag', 'branch', 'merge'].includes(type) ? store.commitActivity(repo.id) : undefined;
       const result = await checkoutGit.searchHistory(
         repo,
-        { needles: parseSearchTerms(search), names },
-        { scope: graphScope(query), limit, ...(snapshot ? { snapshot } : {}), branches: store.listBranches(repo) },
+        {
+          needles: parseSearchTerms(search),
+          names,
+          ...(type ? { type } : {}),
+          ...(activity ? { linked: linkedTypes(activity) } : {}),
+        },
+        { scope, limit, ...(snapshot ? { snapshot } : {}), branches: store.listBranches(repo) },
       );
       return withCommitActivity(
         result,
-        store.commitActivity(
-          repo.id,
-          result.commits.map(commit => commit.id),
-        ),
+        activity ??
+          store.commitActivity(
+            repo.id,
+            result.commits.map(commit => commit.id),
+          ),
       );
     },
     'GET /api/repos/:id/graph/snapshot': async ({ params: { id }, query }) => {
