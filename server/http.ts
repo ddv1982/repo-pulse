@@ -9,7 +9,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ErrorResponse, RouteKey, RouteParams, RouteResponse, SessionResponse } from '../src/contract.ts';
 
 /** A matched request: its decoded path parameters, its query, and for POST and PATCH its JSON object body. */
-export type RouteRequest<K extends RouteKey> = { params: RouteParams<K>; query: URLSearchParams; body: Record<string, unknown> };
+export type RouteRequest<K extends RouteKey> = {
+  params: RouteParams<K>;
+  query: URLSearchParams;
+  body: Record<string, unknown>;
+  /** Aborts when the client closes the connection before the answer is sent. */
+  signal: AbortSignal;
+};
 /** Each handler returns the response the route map names, so a handler and the browser read the same type. */
 type Handler<K extends RouteKey> = (request: RouteRequest<K>) => RouteResponse<K> | Promise<RouteResponse<K>>;
 export type Handlers = { [K in RouteKey]: Handler<K> };
@@ -79,13 +85,13 @@ function compile<K extends RouteKey>(key: K, handler: Handler<K>, refuse: (key: 
       return '([^/]+)';
     })}$`,
   );
-  const run = async (match: RegExpExecArray, req: IncomingMessage, query: URLSearchParams) => {
+  const run = async (match: RegExpExecArray, req: IncomingMessage, query: URLSearchParams, signal: AbortSignal) => {
     // Every parameter is decoded before the body is read, so a malformed path is refused first.
     const params = Object.fromEntries(names.map((name, index) => [name, decodeParam(match[index + 1])])) as RouteParams<K>;
     // A route this mode cannot serve is refused before the body is read, so a missing body does not hide the reason.
     refuse(key);
     const body = method === 'POST' || method === 'PATCH' ? await readBody(req) : {};
-    return handler({ params, query, body });
+    return handler({ params, query, body, signal });
   };
   return { key, method, pattern, literal: names.length === 0, run };
 }
@@ -110,7 +116,11 @@ export function createRouter(handlers: Handlers, refuse: (key: RouteKey) => void
     for (const route of routes) {
       if (route.method !== method) continue;
       const match = route.pattern.exec(path);
-      if (match) return { key: route.key, run: (req: IncomingMessage, query: URLSearchParams) => route.run(match, req, query) };
+      if (match)
+        return {
+          key: route.key,
+          run: (req: IncomingMessage, query: URLSearchParams, signal: AbortSignal) => route.run(match, req, query, signal),
+        };
     }
     return undefined;
   };
@@ -186,6 +196,11 @@ export function createHttpServer({
     res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' }).end(JSON.stringify(data));
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     Object.entries(HEADERS).forEach(([key, value]) => res.setHeader(key, value));
+    // A client that leaves before the answer, such as a browser that replaced a search, stops the work it asked for.
+    const closed = new AbortController();
+    res.once('close', () => {
+      if (!res.writableEnded) closed.abort();
+    });
     try {
       checkLocalRequest(req);
       const url = new URL(String(req.url), `http://${req.headers.host}`);
@@ -212,8 +227,13 @@ export function createHttpServer({
       if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(req.method ?? '')) throw new AppError('method-not-allowed', 'Method not allowed.');
       const route = router(req.method ?? '', path);
       if (!route) return json(res, 404, { message: 'Not found.' } satisfies ErrorResponse);
-      return json(res, ROUTES[route.key].status, await route.run(req, url.searchParams));
+      const answer = await route.run(req, url.searchParams, closed.signal);
+      // Nobody is waiting for the answer.
+      if (closed.signal.aborted) return;
+      return json(res, ROUTES[route.key].status, answer);
     } catch (caught) {
+      // Nobody is waiting for the answer.
+      if (closed.signal.aborted) return;
       // An AppError carries already-redacted, actionable text; unexpected errors stay local.
       const known = caught instanceof AppError ? caught : null;
       const status = known ? STATUS[known.kind] : 500;

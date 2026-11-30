@@ -5,12 +5,15 @@ import { checkoutFixture, git } from './fixtures/checkout.ts';
 import { fakeRequest, present } from './fixtures/typed.ts';
 import { layoutGitGraph } from '../src/git-graph.ts';
 import { createCheckoutGit } from '../server/checkout-git.ts';
-import { runGit } from '../server/git.ts';
+import { runGit, type GitRunner } from '../server/git.ts';
 import { withCommitActivity, type GraphCommit } from '../server/git-history.ts';
 import type { ActivityEvent } from '../src/activity.ts';
 import { createGitGraph, createGraphController } from '../src/ui/git-graph.ts';
 import type { GitHistoryPage, GitHistorySearch, Repository } from '../src/contract.ts';
-import { graphLinks } from '../server/git-history-search.ts';
+import { createHistorySearch, graphLinks } from '../server/git-history-search.ts';
+import { createStore } from '../server/store.ts';
+import { testApp } from './fixtures/app.ts';
+import { keyedFetch, portOf } from './fixtures/access.ts';
 import { parseSearchTerms, peopleNames } from '../src/search-terms.ts';
 import { stub } from './fixtures/typed.ts';
 
@@ -593,4 +596,75 @@ test('a saved filter keeps its repository across a reload, even when the Activit
     if (original) Object.defineProperty(globalThis, 'sessionStorage', original);
     else Reflect.deleteProperty(globalThis, 'sessionStorage');
   }
+});
+
+/** Rejects when `promise` takes longer than two seconds, so a read that never stops fails its test instead of hanging. */
+function soon<T>(promise: Promise<T>) {
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Still waiting after 2 s.')), 2000).unref()),
+  ]);
+}
+
+/** A runner whose history reads hang until their request is stopped, counting each read. */
+function hangingLogs() {
+  const state = { hang: true, logs: 0, started: Promise.withResolvers<AbortSignal | undefined>() };
+  const run: GitRunner = (path, args, options) => {
+    if (args[0] !== 'log' || !state.hang) return runGit(path, args, options);
+    state.logs++;
+    state.started.resolve(options?.signal);
+    return new Promise((_, reject) =>
+      options?.signal?.addEventListener('abort', () => reject(new DOMException('The read was stopped.', 'AbortError'))),
+    );
+  };
+  return { state, run };
+}
+
+test('a search whose client left stops reading history, and one still waiting its turn reads nothing', async t => {
+  const { local } = checkoutFixture(t);
+  for (let i = 0; i < 5; i++) git(local, 'commit', '--allow-empty', '-m', `Change ${i}`);
+  const { state, run } = hangingLogs();
+  const search = createHistorySearch(run);
+  const query = { needles: parseSearchTerms('change'), names: [] };
+  const options = (signal?: AbortSignal) => ({
+    scope: 'checkout' as const,
+    limit: 50,
+    switchable: { remote: null, branches: new Set<string>() },
+    ...(signal ? { signal } : {}),
+  });
+  const first = new AbortController();
+  const waiting = new AbortController();
+  const reading = search(local, 'main', query, options(first.signal));
+  await state.started.promise;
+  const queued = search(local, 'main', query, options(waiting.signal));
+  waiting.abort();
+  first.abort();
+  await assert.rejects(soon(reading), { name: 'AbortError' });
+  await assert.rejects(soon(queued), { name: 'AbortError' });
+  assert.equal(state.logs, 1, 'the request that waited its turn started no read');
+  // The stopped read added nothing, so the next search reads the whole history once.
+  state.hang = false;
+  const found = await search(local, 'main', query, options());
+  assert.equal(found.commits.length, 5);
+  assert.equal(found.searched, 6);
+});
+
+test('closing a graph search request stops its Git read', async t => {
+  const { repo } = checkoutFixture(t);
+  const { state, run } = hangingLogs();
+  const store = createStore();
+  t.after(() => store.close());
+  store.saveRepo(repo);
+  const app = testApp({ store, checkoutGit: createCheckoutGit({ run }) });
+  await new Promise<void>(resolve => app.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => app.close(resolve)));
+  const request = new AbortController();
+  const answer = keyedFetch()(`http://127.0.0.1:${portOf(app)}/api/repos/${repo.id}/graph/search?search=change`, {
+    signal: request.signal,
+  });
+  const signal = present(await soon(state.started.promise));
+  request.abort();
+  await assert.rejects(answer);
+  if (!signal.aborted) await soon(new Promise(resolve => signal.addEventListener('abort', resolve)));
+  assert.equal(signal.aborted, true);
 });
