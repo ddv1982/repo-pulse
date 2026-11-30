@@ -137,7 +137,6 @@ test('serves real UI and blocks other origins, DNS rebinding, and API requests w
   const imports = [...(await stylesheet.text()).matchAll(/@import\s+['"]([^'"]+)['"]\s*;/g)].map(match => match[1]);
   assert.deepEqual(imports, [
     '/web/styles/tokens.css',
-    '/web/styles/glass.css',
     '/web/styles/base.css',
     '/web/styles/components.css',
     '/web/styles/layout.css',

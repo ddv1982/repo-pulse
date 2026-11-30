@@ -299,7 +299,7 @@
 }
 .picker-input {
   display: flex;
-  border: 1px solid var(--input);
+  border: 1px solid var(--field-border);
   border-radius: var(--radius);
   background: var(--card);
 }

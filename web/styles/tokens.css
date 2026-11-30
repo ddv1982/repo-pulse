@@ -41,28 +41,29 @@
   --space-6: 24px;
   --font-sans: -apple-system, BlinkMacSystemFont, 'Inter Variable', 'Segoe UI', system-ui, sans-serif;
   --font-mono: ui-monospace, 'SF Mono', 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
-  --background: #dfe7f1;
-  --foreground: #0a1020;
+  --background: oklch(0.955 0.02 236);
+  --foreground: oklch(0.17 0.02 264);
   --card: #fff;
-  --muted: #e9eef6;
-  --table-head: #eef2f9;
-  --muted-foreground: #47506a;
+  --muted: oklch(0.962 0.004 264);
+  --table-head: oklch(0.985 0.002 264);
+  --muted-foreground: oklch(0.44 0.016 264);
   /* Between foreground and muted: text that supports a title without competing with it. Resolves per theme. */
   --foreground-soft: color-mix(in oklab, var(--foreground) 80%, var(--muted-foreground));
-  --accent: #e4ecfb;
-  --border: #b8c3d6;
-  --input: #9eabc2;
-  --primary: #2447e0;
+  --accent: oklch(0.955 0.005 264);
+  --border: oklch(0.9 0.006 264);
+  --input: oklch(0.865 0.008 264);
+  --field-border: oklch(0.61 0.016 264);
+  --primary: oklch(0.488 0.217 264);
   --primary-foreground: #fff;
-  --critical: #c40f25;
-  --warning: #aa4309;
-  --ok: #06743d;
+  --critical: oklch(0.52 0.2 25);
+  --warning: oklch(0.52 0.13 58);
+  --ok: oklch(0.47 0.1 162);
   --critical-solid: oklch(63.7% 0.237 25.331);
   --warning-solid: oklch(76.9% 0.188 70.08);
   --ok-solid: oklch(69.6% 0.17 162.48);
-  --critical-wash: color-mix(in oklab, var(--critical-solid) 14%, transparent);
-  --warning-wash: color-mix(in oklab, var(--warning-solid) 16%, transparent);
-  --ok-wash: color-mix(in oklab, var(--ok-solid) 14%, transparent);
+  --critical-wash: color-mix(in oklab, var(--critical-solid) 5%, transparent);
+  --warning-wash: color-mix(in oklab, var(--warning-solid) 5%, transparent);
+  --ok-wash: color-mix(in oklab, var(--ok-solid) 5%, transparent);
   /* Unseen updates and new branches use a primary tint. */
   --primary-wash: color-mix(in oklab, var(--primary) 11%, transparent);
   /* Activity row tints: opaque, so the lane tree can cut its nodes out of them. */
@@ -71,12 +72,37 @@
   --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
   --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
   --sky:
-    radial-gradient(ellipse 65% 55% at 5% 0%, #4aa8ffa6, transparent 92%),
-    radial-gradient(ellipse 70% 70% at 100% 1%, #7b6bff73, transparent 87%),
-    radial-gradient(ellipse 75% 52% at 80% 106%, #1fb8c966, transparent 88%);
-  --stars: none;
+    radial-gradient(56rem 26rem at 96% -8rem, oklch(0.995 0.022 85), transparent 72%),
+    radial-gradient(30rem 7rem at 16% 13rem, oklch(1 0 0 / 0.75), transparent 70%),
+    radial-gradient(18rem 5rem at 27% 10.5rem, oklch(1 0 0 / 0.7), transparent 70%),
+    radial-gradient(34rem 8rem at 74% 31rem, oklch(1 0 0 / 0.7), transparent 70%),
+    radial-gradient(20rem 5.5rem at 62% 28.5rem, oklch(1 0 0 / 0.65), transparent 70%),
+    radial-gradient(38rem 9rem at 30% 86%, oklch(1 0 0 / 0.7), transparent 70%),
+    radial-gradient(22rem 6rem at 88% 72%, oklch(1 0 0 / 0.6), transparent 70%),
+    linear-gradient(to bottom, oklch(0.925 0.042 238), oklch(0.955 0.024 234) 55%, oklch(0.975 0.014 85));
+  --sky-detail: conic-gradient(
+    from 180deg at 96% -8rem,
+    transparent 3deg,
+    oklch(1 0.012 90 / 0.5) 9deg,
+    transparent 16deg,
+    transparent 19deg,
+    oklch(1 0.012 90 / 0.85) 28deg,
+    transparent 38deg,
+    transparent 41deg,
+    oklch(1 0.012 90 / 0.55) 46deg,
+    transparent 51deg,
+    transparent 54deg,
+    oklch(1 0.012 90 / 0.9) 63deg,
+    transparent 73deg,
+    transparent 76deg,
+    oklch(1 0.012 90 / 0.6) 82deg,
+    transparent 88deg
+  );
+  --sky-detail-size: auto;
+  --sky-detail-repeat: no-repeat;
+  --sky-detail-mask: radial-gradient(120rem 75rem at 96% -8rem, black 20%, transparent 72%);
   --info: var(--primary);
-  --merged: #06743d;
+  --merged: var(--ok);
   --approved: #0a6c7e;
   --neutral-solid: color-mix(in oklab, var(--muted-foreground) 60%, transparent);
   /* Branch lanes in the Activity tree. Each keeps at least 4.5:1 against the card in its theme. */
@@ -104,6 +130,7 @@
   --accent: oklch(1 0 0 / 4%);
   --border: oklch(1 0 0 / 8%);
   --input: oklch(1 0 0 / 11%);
+  --field-border: var(--input);
   --primary: oklch(0.571 0.21 264);
   --critical: oklch(70.4% 0.191 22.216);
   --warning: oklch(82.8% 0.189 84.429);
@@ -128,7 +155,7 @@
     radial-gradient(50rem 28rem at 2% 106%, oklch(0.42 0.1 200 / 0.4), transparent 72%),
     radial-gradient(64rem 18rem at 38% 44%, oklch(0.34 0.09 262 / 0.3), transparent 72%),
     linear-gradient(to bottom, oklch(0.2 0.06 266), oklch(0.15 0.045 270) 45%, oklch(0.1 0.025 278));
-  --stars:
+  --sky-detail:
     radial-gradient(circle at 239px 294px, oklch(1 0 0 / 0.53) 0.48px, transparent 1.08px),
     radial-gradient(circle at 549px 72px, oklch(0.97 0.03 85 / 0.75) 0.64px, transparent 1.24px),
     radial-gradient(circle at 732px 268px, oklch(1 0 0 / 0.86) 0.88px, transparent 1.48px),
@@ -153,6 +180,9 @@
     radial-gradient(circle at 327px 15px, oklch(1 0 0 / 0.34) 0.48px, transparent 1.08px),
     radial-gradient(circle at 424px 93px, oklch(1 0 0 / 0.56) 0.71px, transparent 1.31px),
     radial-gradient(circle at 709px 8px, oklch(1 0 0 / 0.88) 0.8px, transparent 1.4px);
+  --sky-detail-size: 419px 367px, 613px 541px, 877px 769px;
+  --sky-detail-repeat: repeat;
+  --sky-detail-mask: none;
 }
 
 /* Two fixed sky layers sit behind the page. The base color is on html. */
@@ -179,10 +209,9 @@ body::after {
   background-repeat: no-repeat;
 }
 body::after {
-  background-image: var(--stars);
-  background-repeat: repeat;
-  background-size:
-    419px 367px,
-    613px 541px,
-    877px 769px;
+  background-image: var(--sky-detail);
+  background-repeat: var(--sky-detail-repeat);
+  background-size: var(--sky-detail-size);
+  -webkit-mask-image: var(--sky-detail-mask);
+  mask-image: var(--sky-detail-mask);
 }

@@ -14,6 +14,10 @@ test('approved light/dark/System UI and responsive routes work without remote tr
     if (/\/api\/(refresh|connection|repos)(\?|$)/.test(request.url())) remoteReads.push(request.url());
   });
   await page.getByRole('button', { name: 'Light', exact: true }).click();
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Light', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('html')).not.toHaveClass(/dark/);
   await capture(page, 'app-light.png', { fullPage: true });
   await page.getByRole('button', { name: 'Dark', exact: true }).click();
   await expect(page.locator('html')).toHaveClass(/dark/);
@@ -41,18 +45,62 @@ test('approved light/dark/System UI and responsive routes work without remote tr
   await capture(page, 'app-phone-light.png', { fullPage: true });
 });
 
-test('Light uses the vivid palette with glass chrome, status pills and an opaque Activity feed', async t => {
+test('Light uses the daylight palette, masked sunbeams and flat cards and controls', async t => {
   const { page } = await setup(t);
   const palette = await page.locator('html').evaluate(root => {
     const style = getComputedStyle(root);
-    return ['background', 'foreground', 'muted-foreground', 'primary', 'border', 'input', 'lane-1', 'lane-2', 'lane-3'].map(name =>
+    return ['background', 'foreground', 'muted-foreground', 'primary', 'border', 'input'].map(name =>
       style.getPropertyValue(`--${name}`).trim(),
     );
   });
-  assert.deepEqual(palette, ['#dfe7f1', '#0a1020', '#47506a', '#2447e0', '#b8c3d6', '#9eabc2', '#2447e0', '#0a7269', '#c2255c']);
+  assert.deepEqual(palette, [
+    'oklch(0.955 0.02 236)',
+    'oklch(0.17 0.02 264)',
+    'oklch(0.44 0.016 264)',
+    'oklch(0.488 0.217 264)',
+    'oklch(0.9 0.006 264)',
+    'oklch(0.865 0.008 264)',
+  ]);
+  const sky = () =>
+    page.locator('body').evaluate(body => {
+      const base = getComputedStyle(body, '::before');
+      const detail = getComputedStyle(body, '::after');
+      return {
+        base: base.backgroundImage,
+        detail: detail.backgroundImage,
+        mask: detail.maskImage,
+        repeat: detail.backgroundRepeat,
+        size: detail.backgroundSize,
+        position: detail.position,
+      };
+    });
+  const daylight = await sky();
+  assert.match(daylight.base, /oklch\(0\.995 0\.022 85\)/);
+  assert.match(daylight.base, /linear-gradient\(/);
+  assert.match(daylight.detail, /^conic-gradient\(/);
+  assert.match(daylight.mask, /^radial-gradient\(/);
+  assert.equal(daylight.repeat, 'no-repeat');
+  assert.equal(daylight.position, 'fixed');
+
+  await page.getByRole('button', { name: 'Dark', exact: true }).click();
+  const night = await sky();
+  assert.match(night.detail, /^radial-gradient\(circle at 239px 294px/);
+  assert.equal(night.mask, 'none');
+  assert.equal(night.repeat, 'repeat');
+  assert.equal(night.size, '419px 367px, 613px 541px, 877px 769px');
+  await page.getByRole('button', { name: 'Light', exact: true }).click();
+
   const pill = page.locator('.feed .kind.crit .kind-label').first();
   await expect(pill).toHaveCSS('font-weight', '600');
-  await expect(pill).toHaveCSS('background-color', /^color\(srgb 0\.97\d* 0\.88\d* 0\.89\d*\)$/);
+  const criticalTint = await page.locator('body').evaluate(body => {
+    const swatch = document.createElement('span');
+    swatch.style.backgroundColor = 'color-mix(in srgb, var(--critical) 12%, var(--card))';
+    body.append(swatch);
+    const color = getComputedStyle(swatch).backgroundColor;
+    swatch.remove();
+    return color;
+  });
+  await expect(pill).toHaveCSS('background-color', criticalTint);
   await page.getByRole('button', { name: 'Save filter…' }).click();
   const save = page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true });
   await save.hover();
@@ -77,48 +125,30 @@ test('Light uses the vivid palette with glass chrome, status pills and an opaque
   const headline = await summary.locator('.headline').boundingBox();
   const counts = await summary.locator('.cells').boundingBox();
   assert.ok(headline && counts && counts.y >= headline.y + headline.height, 'Counts sit below the headline on desktop');
-  const backdrop = await page.locator('body').evaluate(body => getComputedStyle(body, '::before').backgroundImage);
-  assert.match(backdrop, /74, 168, 255/);
-  assert.match(backdrop, /123, 107, 255/);
-  assert.match(backdrop, /31, 184, 201/);
-  await expect(summary).toHaveCSS('backdrop-filter', 'blur(20px) saturate(1.35)');
-  await expect(summary).toHaveCSS('border-top-color', 'rgb(255, 255, 255)');
-  await expect(page.locator('.feed')).toHaveCSS('backdrop-filter', 'none');
-  await expect(page.locator('.feed')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
-  await expect(page.locator('#demo .banner')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  for (const card of [summary, page.locator('.feed'), page.locator('#demo .banner')]) {
+    await expect(card).toHaveCSS('backdrop-filter', 'none');
+    await expect(card).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  }
+  await expect(summary).toHaveCSS('box-shadow', 'none');
+  await expect(summary).toHaveCSS('border-top-color', 'oklch(0.9 0.006 264)');
+  const header = page.locator('header.app');
+  await expect(header).toHaveCSS('backdrop-filter', 'blur(12px)');
+  await expect(header.getByRole('button', { name: 'Light', exact: true })).toHaveCSS('box-shadow', /1px inset$/);
   const unread = page.getByRole('button', { name: 'Unread only', exact: true });
   await unread.click();
   await expect(unread).toHaveAttribute('aria-pressed', 'true');
-  await expect(unread).toHaveCSS('background-image', /linear-gradient/);
-  const filterOpacity = () =>
-    unread.evaluate(element => {
-      const context = document.createElement('canvas').getContext('2d');
-      if (!context) throw new Error('2D canvas is unavailable');
-      context.fillStyle = getComputedStyle(element).backgroundColor;
-      context.fillRect(0, 0, 1, 1);
-      return context.getImageData(0, 0, 1, 1).data[3] ?? 0;
-    });
-  assert.ok((await filterOpacity()) > 127, 'Active filter keeps a glass backing');
+  await expect(unread).toHaveCSS('background-image', 'none');
+  await expect(unread).toHaveCSS('background-color', /^color\(srgb [\d.]+ [\d.]+ [\d.]+\)$/);
+  await expect(unread).toHaveCSS('border-top-color', 'oklch(0.488 0.217 264)');
   const session = await page.context().newCDPSession(page);
   await session.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }] });
-  await expect(summary).toHaveCSS('backdrop-filter', 'none');
-  await expect(summary).toHaveCSS('background-color', 'rgb(255, 255, 255)');
-  await expect(unread).toHaveCSS('background-image', 'none');
-  await expect.poll(filterOpacity).toBe(255);
+  await expect(header).toHaveCSS('backdrop-filter', 'none');
+  await expect(header).toHaveCSS('background-color', 'oklch(0.955 0.02 236)');
   await session.send('Emulation.setEmulatedMedia', { features: [] });
   await session.detach();
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(summary.locator('.headline')).toBeVisible();
   await expect(summary.locator('.cells')).toBeHidden();
-
-  // An unknown media feature is unmatched even when negated.
-  await page.route('**/web/styles/glass.css', async route => {
-    const response = await route.fetch();
-    const body = (await response.text()).replaceAll('prefers-reduced-transparency', 'repo-pulse-unknown-preference');
-    await route.fulfill({ response, body });
-  });
-  await page.reload();
-  await expect(summary).toHaveCSS('backdrop-filter', /blur/);
 });
 
 test('mixed control rows use one height per size on desktop and phone', async t => {
@@ -329,7 +359,7 @@ test('semantic status colors match rows, imported history, details and trails in
   await page.locator('li[data-event-id="color-completed"] .feed-title').click();
   await expect(page.locator('#page .status-chip')).toHaveClass(/\bok\b/);
   await expect(page.locator('#page .status-chip')).toHaveText('Merged');
-  await expect(page.locator('#page .status-chip')).toHaveCSS('color', 'rgb(6, 116, 61)');
+  await expect(page.locator('#page .status-chip')).toHaveCSS('color', 'oklch(0.47 0.1 162)');
 });
 
 test('at 640px a long repository status pill wraps inside its column instead of covering the checkout status', async t => {
