@@ -6,7 +6,7 @@ import { fakeRequest, present } from './fixtures/typed.ts';
 import { layoutGitGraph } from '../src/git-graph.ts';
 import { createCheckoutGit } from '../server/checkout-git.ts';
 import { runGit, type GitRunner } from '../server/git.ts';
-import { withCommitActivity, type GraphCommit } from '../server/git-history.ts';
+import { readCommits, withCommitActivity, type GraphCommit } from '../server/git-history.ts';
 import type { ActivityEvent } from '../src/activity.ts';
 import { createGitGraph, createGraphController } from '../src/ui/git-graph.ts';
 import type { GitHistoryPage, GitHistorySearch, Repository } from '../src/contract.ts';
@@ -667,4 +667,132 @@ test('closing a graph search request stops its Git read', async t => {
   await assert.rejects(answer);
   if (!signal.aborted) await soon(new Promise(resolve => signal.addEventListener('abort', resolve)));
   assert.equal(signal.aborted, true);
+});
+
+/** A runner that allows only `limit` bytes of output for each history read, as a large repository's messages can. */
+function smallLogBuffer(limit: number): GitRunner {
+  return (path, args, options) => runGit(path, args, args[0] === 'log' ? { ...options, maxBuffer: limit } : options);
+}
+
+test('messages too large for one read are read again in smaller parts, so only an oversized message loses its body', async t => {
+  const { local, repo } = checkoutFixture(t);
+  const body = (text: string, size: number) => `${text}\n${'x'.repeat(size)}`;
+  // Oldest first: one message too large on its own, then a small one with the searched text right after it, then two
+  // that overflow together with it.
+  git(local, 'commit', '--allow-empty', '-m', 'Huge', '-m', body('huge', 10_000));
+  git(local, 'commit', '--allow-empty', '-m', 'Marked', '-m', body('needle in the body', 1_000));
+  for (let i = 0; i < 2; i++) git(local, 'commit', '--allow-empty', '-m', `Routine ${i}`, '-m', body('routine', 1_000));
+  const checkoutGit = createCheckoutGit({ run: smallLogBuffer(4096) });
+  const options = { scope: 'checkout' as const, limit: 50 };
+  const found = await checkoutGit.searchHistory(repo, { needles: parseSearchTerms('needle in the body'), names: [] }, options);
+  assert.deepEqual(
+    found.commits.map(commit => commit.subject),
+    ['Marked'],
+  );
+  assert.equal(found.bodiesMissing, true, 'the one oversized message is reported');
+  // Without the oversized message, every body is read.
+  git(local, 'reset', '--hard', 'HEAD~4');
+  git(local, 'commit', '--allow-empty', '-m', 'Plain', '-m', body('plain', 1_000));
+  const plain = await checkoutGit.searchHistory(repo, { needles: parseSearchTerms('plain'), names: [] }, options);
+  assert.equal(plain.bodiesMissing, false);
+  // Graph pages keep their size and know where history continues, even when retries run out and later commits in the
+  // page come without bodies.
+  for (let i = 0; i < 60; i++) git(local, 'commit', '--allow-empty', '-m', `Page ${i}`, '-m', body('page', 1_000));
+  const page = await checkoutGit.history(repo, null);
+  assert.equal(page.commits.length, 50);
+  assert.ok(page.nextCursor);
+  assert.ok(page.commits[0]?.body?.startsWith('page'));
+  // The message text kept from one read stays near its output limit: later commits come without bodies rather than
+  // holding unbounded text.
+  const read = (args: string[], input?: string, maxBuffer?: number) =>
+    runGit(local, args, { ...(input === undefined ? {} : { input }), ...(maxBuffer === undefined ? {} : { maxBuffer }) });
+  const { commits, more } = await readCommits(read, ['HEAD'], 0, 60, 4096);
+  assert.equal(commits.length, 60);
+  assert.equal(more, true);
+  const kept = commits.reduce((sum, commit) => sum + (commit.body?.length ?? 0), 0);
+  assert.ok(kept > 0 && kept <= 2 * 4096, `kept ${kept} bytes of message text`);
+  // A range of messages each too large on its own stops retrying after a few reads instead of one read per commit.
+  git(local, 'reset', '--hard', 'HEAD~60');
+  for (let i = 0; i < 40; i++) git(local, 'commit', '--allow-empty', '-m', `Large ${i}`, '-m', body('large', 5_000));
+  let calls = 0;
+  const counted = (args: string[], input?: string, maxBuffer?: number) => {
+    calls++;
+    return read(args, input, maxBuffer);
+  };
+  const large = await readCommits(counted, ['HEAD'], 0, 40, 4096);
+  assert.equal(large.commits.length, 40);
+  assert.ok(calls < 40, `${calls} Git reads for 40 oversized messages`);
+  // One oversized message in the middle of a range costs only its own body.
+  git(local, 'reset', '--hard', 'HEAD~40');
+  for (let i = 0; i < 100; i++) git(local, 'commit', '--allow-empty', '-m', `Newer ${i}`, '-m', body('newer', 100));
+  git(local, 'commit', '--allow-empty', '-m', 'Middle', '-m', body('middle', 100_000));
+  for (let i = 0; i < 100; i++) git(local, 'commit', '--allow-empty', '-m', `Older ${i}`, '-m', body('older', 100));
+  let overflows = 0;
+  const watched = (args: string[], input?: string, maxBuffer?: number) =>
+    read(args, input, maxBuffer).catch((error: unknown) => {
+      overflows++;
+      throw error;
+    });
+  const middle = await readCommits(watched, ['HEAD'], 0, 201, 64 * 1024);
+  assert.equal(middle.commits.length, 201);
+  assert.deepEqual(
+    middle.commits.filter(commit => commit.body === undefined).map(commit => commit.subject),
+    ['Middle'],
+  );
+  assert.ok(overflows <= 16, `${overflows} reads overflowed`);
+});
+
+test('a shallow checkout deepened during a read answers that history changed, and the next read is clean', async t => {
+  const { source, local, repo } = checkoutFixture(t);
+  for (let i = 0; i < 3; i++) git(source, 'commit', '--allow-empty', '-m', `Older ${i}`);
+  git(source, 'push', 'origin', 'main');
+  git(local, 'pull', '--ff-only');
+  const path = join(dirname(local), 'deepened');
+  git(dirname(local), 'clone', '--no-local', '--depth=1', join(dirname(local), 'repo.git'), path);
+  const shallow = { ...repo, localPath: path };
+  let deepen = 0;
+  let answerEmpty = false;
+  const run: GitRunner = async (where, args, options) => {
+    // The fetch lands after the graph read its refs and before Git lists the history.
+    if (args[0] === 'log' && deepen-- > 0) {
+      git(path, 'fetch', '--deepen=2', 'origin');
+      // A read that finds no commits can still mark the history complete, so it is checked as well.
+      if (answerEmpty) return '';
+    }
+    return runGit(where, args, options);
+  };
+  const checkoutGit = createCheckoutGit({ run });
+  const options = { scope: 'checkout' as const, limit: 50 };
+  const query = { needles: parseSearchTerms('older'), names: [] };
+  deepen = 1;
+  answerEmpty = true;
+  await assert.rejects(checkoutGit.searchHistory(shallow, query, { ...options, scope: 'local' }), { code: 'GRAPH_CHANGED' });
+  answerEmpty = false;
+  git(path, 'fetch', '--depth=1', 'origin');
+  deepen = 1;
+  await assert.rejects(checkoutGit.searchHistory(shallow, query, options), { code: 'GRAPH_CHANGED' });
+  const after = await checkoutGit.searchHistory(shallow, query, options);
+  assert.equal(after.commits.length, 3);
+  assert.equal(after.searched, 3);
+  deepen = 1;
+  await assert.rejects(checkoutGit.history(shallow, null), { code: 'GRAPH_CHANGED' });
+  assert.equal((await checkoutGit.history(shallow, null)).commits.length, 4, 'all four commits, now that the clone is complete');
+});
+
+test('a search of a checkout with no commits finishes at once', async t => {
+  const { local } = checkoutFixture(t);
+  const empty = join(dirname(local), 'empty');
+  git(dirname(local), 'init', '--initial-branch=main', empty);
+  const search = createHistorySearch(runGit);
+  const found = await search(
+    empty,
+    'main',
+    { needles: parseSearchTerms('anything'), names: [] },
+    {
+      scope: 'checkout',
+      limit: 50,
+      switchable: { remote: null, branches: new Set() },
+    },
+  );
+  assert.deepEqual([found.commits.length, found.complete, found.more], [0, true, false]);
 });

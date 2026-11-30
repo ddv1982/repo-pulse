@@ -149,9 +149,16 @@ export async function readGraphContext(
 
 export type GraphCommit = Omit<GitHistoryPage['commits'][number], 'refs' | 'activity'>;
 
+/** How many reads of one range may overflow before the rest of it is read without message bodies. */
+const MAX_BODY_RETRIES = 16;
+/** Git's output limit for one read, unless the caller sets its own. */
+const GIT_OUTPUT_LIMIT = 2 * 1024 * 1024;
+const overflowed = (error: unknown) => error instanceof Error && 'code' in error && error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+
 /**
  * Reads `count` commits after skipping `offset`, in the graph's order. If the message bodies exceed Git's output limit,
- * the commits are read again without bodies, so subjects and authors stay available.
+ * the range is read again in halves, so a large message costs only its own body. The message text kept from one call
+ * stays near one read's output limit: once it is used up, the rest of the range is read without bodies.
  */
 export async function readCommits(
   git: ReturnType<typeof readOnlyGit>,
@@ -161,7 +168,7 @@ export async function readCommits(
   maxBuffer?: number,
   signal?: AbortSignal,
 ) {
-  const log = (bodies: boolean) =>
+  const log = async (bodies: boolean, from: number, max: number) =>
     tips.length
       ? git(
           [
@@ -172,8 +179,8 @@ export async function readCommits(
             '--no-patch',
             '-z',
             `--format=%H%x00%P%x00%aN%x00%aE%x00%s${bodies ? '%x00%b' : ''}`,
-            `--max-count=${count + 1}`,
-            `--skip=${offset}`,
+            `--max-count=${max}`,
+            `--skip=${from}`,
             '--stdin',
           ],
           tips.join('\n') + '\n',
@@ -181,13 +188,40 @@ export async function readCommits(
           signal,
         )
       : '';
+  let budget = maxBuffer ?? GIT_OUTPUT_LIMIT;
+  // Each read that overflows costs a Git call; after this many, the rest of the range is read without bodies.
+  let retries = MAX_BODY_RETRIES;
+  // Only the message text of commits the read keeps counts, not the commit it read ahead.
+  const kept = <T extends { commits: GraphCommit[] }>(read: T) => {
+    for (const commit of read.commits) budget -= commit.body?.length ?? 0;
+    return read;
+  };
+  // Reads exactly `size` commits, halving the range while its bodies overflow. A single commit that overflows alone is
+  // read without its body, so a large message must not make the graph or its subject and author search unavailable.
+  const exact = async (from: number, size: number): Promise<GraphCommit[]> => {
+    if (budget <= 0 || retries <= 0) return parseCommits(await log(false, from, size), false, size).commits;
+    try {
+      return kept(parseCommits(await log(true, from, size), true, size)).commits;
+    } catch (error) {
+      if (!overflowed(error)) throw error;
+      retries--;
+    }
+    if (size === 1) return parseCommits(await log(false, from, 1), false, 1).commits;
+    const half = Math.ceil(size / 2);
+    const first = await exact(from, half);
+    if (first.length < half) return first;
+    return [...first, ...(await exact(from + half, size - half))];
+  };
+  // Usually one read: one commit more than asked shows whether history continues.
   try {
-    return parseCommits(await log(true), true, count);
+    return kept(parseCommits(await log(true, offset, count + 1), true, count));
   } catch (error) {
-    // A large message must not make the graph or its subject and author search unavailable.
-    if (!(error instanceof Error) || !('code' in error) || error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw error;
-    return parseCommits(await log(false), false, count);
+    if (!overflowed(error)) throw error;
+    retries--;
   }
+  const commits = await exact(offset, count);
+  const more = commits.length === count && parseCommits(await log(false, offset + count, 1), false, 1).commits.length > 0;
+  return { commits, more };
 }
 
 export async function readGitHistory(
@@ -209,6 +243,10 @@ export async function readGitHistory(
     throw conflict('Git references changed. Reload the graph to continue.', 'GRAPH_CHANGED');
   }
   const { commits, more } = await readCommits(git, tips, offset, pageSize);
+  // A fetch that deepens a shallow checkout can change the history under the same refs while it is read.
+  if ((await readGraphRefs(git, defaultBranch, scope)).snapshot !== snapshot) {
+    throw conflict('Git history changed while it was read. Reload the graph to continue.', 'GRAPH_CHANGED');
+  }
 
   return {
     ...summary,
