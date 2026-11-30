@@ -619,3 +619,54 @@ test('saved filters sit at the end of the filter row on Activity and Git Graph, 
     await capture(page, `saved-filters-${route}-phone.png`);
   }
 });
+
+test('clearing the search box stops using the saved filter on Activity and Git Graph, without changing it', async t => {
+  const { repo, checkoutGit } = checkoutFixture(cleanupStack(t));
+  const store = createStore();
+  defer(t, () => store.close());
+  store.saveRepo(repo);
+  const url = await listen(t, testApp({ store, checkoutGit }));
+  const page = await openPage(t, { key: TEST_KEY });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const writes: string[] = [];
+  page.on('request', request => {
+    if (request.method() === 'PATCH') writes.push(request.url());
+  });
+  for (const [route, search, setting] of [
+    ['activity', '#feed-search', 'savedActivityFilters'],
+    ['graph', '#graph-search', 'savedGraphFilters'],
+  ] as const) {
+    await page.goto(`${url}/#${route}`);
+    const box = page.locator(search);
+    const toggle = page.locator('#saved-filter-toggle');
+    await box.fill('initial');
+    await page.getByRole('button', { name: 'Save filter…' }).click();
+    await page.getByRole('textbox', { name: 'Filter name' }).fill(`Initial on ${route}`);
+    await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(toggle).toHaveAccessibleName(`Saved filter: Initial on ${route}`);
+    // Deleting the text by hand is an edit: the saved filter stays chosen and offers Update.
+    await box.fill('');
+    await expect(toggle).toHaveAccessibleName(`Saved filter: Initial on ${route}, modified`);
+    await box.fill('initial');
+    await expect(toggle).toHaveAccessibleName(`Saved filter: Initial on ${route}`);
+    // Escape clears the box the way its clear button does: the saved filter is no longer in use.
+    await box.press('Escape');
+    await expect(box).toHaveValue('');
+    await expect(toggle).toHaveAccessibleName('Saved filters');
+    await expect(page.getByRole('button', { name: 'Save filter…' })).toBeVisible();
+    await expect(page.getByRole('button', { name: /^Update/ })).toHaveCount(0);
+    // The clear button fires the same plain input event.
+    await toggle.click();
+    await page.getByRole('option', { name: new RegExp(`Initial on ${route}`) }).click();
+    await expect(box).toHaveValue('initial');
+    await box.evaluate(element => {
+      if (!(element instanceof HTMLInputElement)) return;
+      element.value = '';
+      element.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await expect(toggle).toHaveAccessibleName('Saved filters');
+    const saved = store.getSetting(setting) as { name: string; filters: { search: string } }[];
+    assert.equal(saved.find(filter => filter.name === `Initial on ${route}`)?.filters.search, 'initial');
+  }
+  assert.deepEqual(writes, []);
+});
