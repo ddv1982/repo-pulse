@@ -563,6 +563,7 @@ function foundStatus({ result, searching, stopped, limit }: Found, scope: GitGra
   else if (result.capped) parts.push(`Searched the most recent ${plural(result.searched, 'commit')}`);
   else if (stopped) parts.push('Search stopped');
   if (result.shallow) parts.push('Shallow checkout');
+  if (result.bodiesMissing) parts.push('Some message bodies could not be searched');
   if (result.commits.some(commit => commit.links.some(link => link.skipped))) parts.push('Dashed lines skip commits that don’t match');
   return parts.join(' · ');
 }

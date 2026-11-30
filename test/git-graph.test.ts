@@ -348,6 +348,12 @@ test('message bodies cannot exhaust the graph output limit and hide commit subje
   assert.equal(page.commits[0]?.subject, 'Searchable subject');
   assert.ok(page.commits[0]?.authorEmail);
   assert.equal(page.commits[0]?.body, undefined);
+  const options = { scope: 'checkout' as const, limit: 50 };
+  const found = await checkoutGit.searchHistory(repo, { needles: ['searchable subject'], names: [] }, options);
+  assert.equal(found.commits[0]?.subject, 'Searchable subject');
+  // A search that finds nothing still says the bodies it could not read were not searched.
+  const missed = await checkoutGit.searchHistory(repo, { needles: ['aaaa'], names: [] }, options);
+  assert.deepEqual([missed.commits.length, missed.bodiesMissing], [0, true]);
 });
 
 test('the graph takes a stored default branch as its base only when it is a full refs/heads/ name', async t => {

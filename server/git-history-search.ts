@@ -17,7 +17,7 @@ const CHUNK_SIZE = 2000;
 const CHUNK_BUFFER = 32 * 1024 * 1024;
 
 type Entry = GraphCommit & { lower: string; folded: string };
-type Index = { snapshot: string; commits: Entry[]; complete: boolean; busy: Promise<unknown> };
+type Index = { snapshot: string; commits: Entry[]; complete: boolean; bodiesMissing: boolean; busy: Promise<unknown> };
 export type GraphQuery = { needles: string[]; names: string[] };
 
 /** The text a search term can match: SHA, subject, author, email, message body and ref labels, one field per line. */
@@ -92,7 +92,7 @@ export function createHistorySearch(run: GitRunner) {
       indexes.set(key, current);
       return current;
     }
-    const created: Index = { snapshot, commits: [], complete: false, busy: Promise.resolve() };
+    const created: Index = { snapshot, commits: [], complete: false, bodiesMissing: false, busy: Promise.resolve() };
     indexes.delete(key);
     indexes.set(key, created);
     // Two checkouts' indexes at most: the one shown and the one just left.
@@ -119,6 +119,8 @@ export function createHistorySearch(run: GitRunner) {
       while (!index.complete && found <= limit && index.commits.length < SEARCH_COMMIT_LIMIT && Date.now() < deadline) {
         const count = Math.min(CHUNK_SIZE, SEARCH_COMMIT_LIMIT - index.commits.length);
         const { commits, more } = await readCommits(git, tips, index.commits.length, count, CHUNK_BUFFER);
+        // Git's output limit can force a chunk to be read without message bodies.
+        if (commits.some(commit => commit.body === undefined)) index.bodiesMissing = true;
         for (const commit of commits) {
           const item = entry(
             commit,
@@ -146,6 +148,7 @@ export function createHistorySearch(run: GitRunner) {
         links: links.get(commit.id) ?? [],
       })),
       searched: index.commits.length,
+      bodiesMissing: index.bodiesMissing,
       complete: index.complete,
       capped,
       more: matching.length > limit || (!index.complete && !capped),
