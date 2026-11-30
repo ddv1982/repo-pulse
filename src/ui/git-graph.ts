@@ -1,7 +1,7 @@
 import type { GitGraphScope, GitHistoryActivity, GitHistoryPage, GitHistorySearch, GraphRef, Repository } from '../contract.ts';
 import { layoutGitGraph } from '../git-graph.ts';
 import { statusLabel, statusTone } from '../activity-text.ts';
-import { graphHighlights, parseGraphSearch, searchableBody, type Hits, type Range } from './git-graph-search.ts';
+import { graphHighlights, parseGraphSearch, type Hits, type Range } from './git-graph-search.ts';
 import { ciTime, emptyHtml, fullDateTime, html } from './format.ts';
 import { canSwitch, renderCheckoutBar } from './checkout-render.ts';
 import type { CheckoutSnapshot } from './checkout.ts';
@@ -153,16 +153,23 @@ export function createGitGraph({ read, find, render }: Options) {
     /** The checkout moved under the shown commits: the search results while a search is shown, else the history. */
     markChanged(snapshot: string) {
       const { found } = state;
-      if (found) {
-        if (found.result?.snapshot !== snapshot || found.changed) return;
+      let marked = false;
+      if (found?.result?.snapshot === snapshot && !found.changed) {
         finding?.abort();
         state = { ...state, found: { ...found, searching: false, changed: true } };
-      } else {
-        if (state.page?.snapshot !== snapshot || state.changed) return;
+        marked = true;
+      }
+      // The unfiltered history behind a search can share the outdated snapshot; it is stale too.
+      if (state.page?.snapshot === snapshot && !state.changed) {
         reading?.abort();
         state = { ...state, loading: false, changed: true, error: '' };
+        marked = true;
       }
-      render();
+      if (marked) render();
+    },
+    /** Whether the checkout moved under the shown commits. */
+    get stale() {
+      return state.found ? state.found.changed : Boolean(state.changed);
     },
     reload: () => load(null),
     more: () => {
@@ -317,14 +324,14 @@ export function createGraphController({
 
   /** Checks whether the checkout moved under the loaded history; after a Git action, reloads it instead. */
   async function probe(mutated = false) {
-    const { repoId, page: loaded, changed } = history.state;
-    if (!repoId || (!mutated && (!loaded || changed))) return;
-    if (mutated && !loaded) {
+    const { repoId } = history.state;
+    const shown = history.snapshot;
+    if (!repoId || (!mutated && (!shown || history.stale))) return;
+    if (mutated && !shown) {
       reloadHistory();
       return;
     }
-    const shown = history.snapshot;
-    if (!loaded || !shown || (!mutated && probing?.repoId === repoId && probing.snapshot === shown)) return;
+    if (!shown || (!mutated && probing?.repoId === repoId && probing.snapshot === shown)) return;
     const current = { repoId, snapshot: shown };
     probing = current;
     let matches = false;
@@ -478,6 +485,8 @@ export function createGraphController({
         void history.continueSearch();
       },
       'stop-graph-search': () => {
+        // A search still waiting for the reader to pause stops too.
+        clearTimeout(searchTimer);
         if (history.stopSearch()) render();
       },
       'search-graph': element => {
@@ -600,7 +609,7 @@ function highlight(text: string, ranges: Range[] | undefined) {
 
 function messageExcerpt(body: string | undefined, ranges: Range[] | undefined) {
   if (!ranges?.length) return emptyHtml;
-  const text = searchableBody(body);
+  const text = body ?? '';
   const first = Math.min(...ranges.map(([start]) => start));
   const start = Math.max(0, first - 48);
   const end = Math.min(text.length, start + 180);

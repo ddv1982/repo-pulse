@@ -50,6 +50,3 @@ export function layoutGitGraph(commits: Commit[]) {
   });
   return { rows, width };
 }
-
-/** A message body as the graph searches and shows it: trimmed, with each run of whitespace as one space. */
-export const searchableBody = (body: string | undefined) => body?.trim().replace(/\s+/gu, ' ') ?? '';
