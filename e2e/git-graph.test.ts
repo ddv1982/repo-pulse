@@ -670,3 +670,31 @@ test('clearing the search box stops using the saved filter on Activity and Git G
   }
   assert.deepEqual(writes, []);
 });
+
+test('a search shows the newest matches of any term, and an older match of another term follows with Load older matches', async t => {
+  const { repo, local, checkoutGit } = checkoutFixture(cleanupStack(t));
+  const commit = (message: string) =>
+    git(local, '-c', 'user.email=test@example.test', '-c', 'user.name=Test', 'commit', '--allow-empty', '-m', message);
+  commit('Rare fix');
+  for (let i = 0; i < 55; i++) commit(`Routine ${i}`);
+  const store = createStore();
+  defer(t, () => store.close());
+  store.saveRepo(repo);
+  const url = await listen(t, testApp({ store, checkoutGit }));
+  const page = await openPage(t, { key: TEST_KEY });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(`${url}/#graph`);
+  await page.locator('#graph-search').fill('routine, rare fix');
+  const status = page.locator('.graph-match-status');
+  // The newest 50 matches are all of the common term, so the older match of the rare term is not among them yet.
+  await expect(status).toContainText('Newest 50 matches shown');
+  await expect(page.locator('.graph-commit')).toHaveCount(50);
+  await expect(page.locator('.graph-subject', { hasText: 'Rare fix' })).toHaveCount(0);
+  await capture(page.locator('.graph-filter-bar'), 'graph-newest-matches.png');
+  await page.getByRole('button', { name: 'Load older matches' }).click();
+  await expect(page.locator('.graph-subject', { hasText: 'Rare fix' })).toHaveCount(1);
+  await expect(page.locator('.graph-commit')).toHaveCount(56);
+  await expect(status).toContainText('56 matches');
+  await expect(status).not.toContainText('Newest');
+  await expect(page.getByRole('button', { name: 'Load older matches' })).toHaveCount(0);
+});
