@@ -69,6 +69,9 @@ export function historyRoutes({ store, historyImporter, checkoutGit, reset }: Ap
       if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw invalid('Choose a result count from 1 to 1000.');
       const type = query.get('type') ?? '';
       if (!isGraphType(type)) throw invalid('Choose a commit type from the list.');
+      // PR, CI and status types match the repository's linked activity; the badges show the same read, so a CI run that
+      // finishes during the search cannot leave a row whose badges disagree with the filter.
+      const activity = type && !['tag', 'branch', 'merge'].includes(type) ? store.commitActivity(repo.id) : undefined;
       const snapshot = query.get('snapshot') ?? '';
       if (snapshot && !/^[0-9a-f]{64}$/.test(snapshot)) throw invalid('Invalid Git history snapshot.');
       const result = await checkoutGit.searchHistory(
@@ -76,16 +79,18 @@ export function historyRoutes({ store, historyImporter, checkoutGit, reset }: Ap
         {
           needles: parseSearchTerms(search),
           names,
-          ...(type ? { type, linked: linkedTypes(store.commitActivity(repo.id)) } : {}),
+          ...(type ? { type } : {}),
+          ...(activity ? { linked: linkedTypes(activity) } : {}),
         },
         { scope: graphScope(query), limit, ...(snapshot ? { snapshot } : {}), branches: store.listBranches(repo) },
       );
       return withCommitActivity(
         result,
-        store.commitActivity(
-          repo.id,
-          result.commits.map(commit => commit.id),
-        ),
+        activity ??
+          store.commitActivity(
+            repo.id,
+            result.commits.map(commit => commit.id),
+          ),
       );
     },
     'GET /api/repos/:id/graph/snapshot': async ({ params: { id }, query }) => {

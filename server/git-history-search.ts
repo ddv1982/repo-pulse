@@ -158,7 +158,7 @@ export function createHistorySearch(run: GitRunner) {
     const capped = !index.complete && index.commits.length >= SEARCH_COMMIT_LIMIT;
     return {
       ...summary,
-      commits: shown.map(({ lower: _lower, folded: _folded, ...commit }) => ({
+      commits: shown.map(({ lower: _lower, folded: _folded, tag: _tag, branch: _branch, ...commit }) => ({
         ...labelCommit(commit, labels),
         links: links.get(commit.id) ?? [],
       })),

@@ -34,6 +34,8 @@ type State = {
   repoId: string;
   path: string | undefined;
   page: GitHistoryPage | null;
+  /** The Type choices this repository's history offered on its last first page, kept across pages and reloads. */
+  options: string[];
   loading: boolean;
   error: string;
   changed?: boolean | undefined;
@@ -53,7 +55,7 @@ const isChanged = (error: unknown) => error instanceof Error && 'code' in error 
 const message = (error: unknown, fallback: string) => (error instanceof Error ? error.message : fallback);
 
 export function createGitGraph({ read, find, render }: Options) {
-  const empty: State = { repoId: '', path: undefined, page: null, loading: false, error: '' };
+  const empty: State = { repoId: '', path: undefined, page: null, options: [], loading: false, error: '' };
   let state = empty;
   let reading: AbortController | undefined;
   let finding: AbortController | undefined;
@@ -70,7 +72,7 @@ export function createGitGraph({ read, find, render }: Options) {
       const result = await read(pending.repoId, cursor, controller.signal);
       if (controller.signal.aborted) return;
       const page = cursor && pending.page ? { ...result, commits: [...pending.page.commits, ...result.commits] } : result;
-      state = { ...state, page, loading: false };
+      state = { ...state, page, options: result.filterOptions ?? state.options, loading: false };
       render();
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -142,7 +144,7 @@ export function createGitGraph({ read, find, render }: Options) {
       if (state.repoId === (repo?.id ?? '') && state.path === repo?.localPath) return false;
       reading?.abort();
       finding?.abort();
-      state = { repoId: repo?.id ?? '', path: repo?.localPath, page: null, loading: false, error: '' };
+      state = { repoId: repo?.id ?? '', path: repo?.localPath, page: null, options: [], loading: false, error: '' };
       if (repo?.localPath) void load(null, false);
       return true;
     },
@@ -619,13 +621,6 @@ function graphActivity(item: GitHistoryActivity) {
   return html`<a class="graph-link chip status-chip ${tone}" href="#event/${encodeURIComponent(item.id)}" title="${item.kind === 'build' ? `${item.title} · ${fullDateTime(item.time)}` : item.title}">${item.kind === 'build' ? 'CI' : 'PR'} · ${statusLabel(item.status)}${date === emptyHtml ? emptyHtml : html` · ${date}`}</a>`;
 }
 
-/** The Type choices the last first page offered, kept while the history reloads so the menu does not empty. */
-let lastOptions: string[] = [];
-function filterOptions(page: GitHistoryPage | null) {
-  if (page?.filterOptions) lastOptions = page.filterOptions;
-  return lastOptions;
-}
-
 const scopeText = (scope: GitGraphScope) => (scope === 'local' ? 'Checkout and all local branches' : 'Checkout, upstream and base');
 const plural = (count: number, word: string) =>
   `${count.toLocaleString('en')} ${word}${count === 1 ? '' : word.endsWith('h') ? 'es' : 's'}`;
@@ -844,7 +839,7 @@ export function renderGitGraph(
     ${changed ? html`<p class="graph-status" role="status">Checkout changed. Reload the graph to see the current history.</p>` : emptyHtml}
     ${
       repo?.localPath
-        ? html`${graphFilters(state, view, filterOptions(page))}${body}`
+        ? html`${graphFilters(state, view, state.options)}${body}`
         : html`<p class="graph-status">Link a local checkout in <a href="#repositories">Repositories</a> to view its commit history.</p>`
     }
   </section>`;

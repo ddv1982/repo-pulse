@@ -268,7 +268,7 @@ document.addEventListener('visibilitychange', () => {
 window.matchMedia(WIDE_LAYOUT).addEventListener('change', () => {
   // The filter bar changes layout, so an open toolbar menu closes and focus returns to its toggle. Other pages keep
   // their menus: the Repositories picker stays open and tracked.
-  if (!isActivity(ui.route)) return;
+  if (!isActivity(ui.route) && ui.route !== 'graph') return;
   ui.openMenu = '';
   renderPage();
 });

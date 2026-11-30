@@ -1,5 +1,6 @@
 .git-graph {
-  overflow: hidden;
+  /* The Type menu opens past the card's edge when few commits are shown; the commit list rounds its own corners. */
+  overflow: visible;
 }
 
 .graph-toolbar {
@@ -62,6 +63,7 @@
   margin: 0;
   padding: 0;
   overflow-x: auto;
+  border-radius: 0 0 11px 11px;
 }
 .graph-commit {
   display: grid;

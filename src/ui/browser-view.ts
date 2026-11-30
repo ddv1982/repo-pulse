@@ -29,6 +29,12 @@ export function replacementFocus(id: string) {
     return document.getElementById('graph-search');
   // A graph branch label leaves or stops being a button after a switch; the checkout bar reports the result.
   if (id.startsWith('graph-ref-')) return document.querySelector<HTMLElement>('.git-graph .checkout-bar');
+  // As on Activity: the graph's Type menu sits in the Filters disclosure below 640px, and its toggle hides above it.
+  if (id === 'graph-type-toggle' || id.startsWith('graph-type-option-')) {
+    const trigger = document.getElementById('graph-type-toggle');
+    return trigger?.checkVisibility() ? trigger : document.getElementById('graph-filters-toggle');
+  }
+  if (id === 'graph-filters-toggle') return document.getElementById('graph-search');
   const filterTrigger =
     id === 'kind-toggle' || id.startsWith('kind-option-') || id.startsWith('summary-ci-')
       ? 'kind-toggle'
