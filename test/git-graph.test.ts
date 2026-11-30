@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { checkoutFixture, git } from './fixtures/checkout.ts';
 import { fakeRequest, present } from './fixtures/typed.ts';
@@ -724,17 +725,18 @@ test('messages too large for one read are read again in smaller parts, so only a
   assert.ok(calls < 40, `${calls} Git reads for 40 oversized messages`);
   // One oversized message in the middle of a range costs only its own body.
   git(local, 'reset', '--hard', 'HEAD~40');
-  for (let i = 0; i < 100; i++) git(local, 'commit', '--allow-empty', '-m', `Newer ${i}`, '-m', body('newer', 100));
-  git(local, 'commit', '--allow-empty', '-m', 'Middle', '-m', body('middle', 100_000));
-  for (let i = 0; i < 100; i++) git(local, 'commit', '--allow-empty', '-m', `Older ${i}`, '-m', body('older', 100));
+  for (let i = 0; i < 40; i++) git(local, 'commit', '--allow-empty', '-m', `Newer ${i}`, '-m', body('newer', 100));
+  // On stdin: a message this long exceeds the Windows command line.
+  execFileSync('git', ['-C', local, 'commit', '--allow-empty', '-F', '-'], { input: `Middle\n\n${body('middle', 100_000)}\n` });
+  for (let i = 0; i < 40; i++) git(local, 'commit', '--allow-empty', '-m', `Older ${i}`, '-m', body('older', 100));
   let overflows = 0;
   const watched = (args: string[], input?: string, maxBuffer?: number) =>
     read(args, input, maxBuffer).catch((error: unknown) => {
       overflows++;
       throw error;
     });
-  const middle = await readCommits(watched, ['HEAD'], 0, 201, 64 * 1024);
-  assert.equal(middle.commits.length, 201);
+  const middle = await readCommits(watched, ['HEAD'], 0, 81, 64 * 1024);
+  assert.equal(middle.commits.length, 81);
   assert.deepEqual(
     middle.commits.filter(commit => commit.body === undefined).map(commit => commit.subject),
     ['Middle'],
