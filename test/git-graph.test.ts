@@ -389,7 +389,7 @@ test('rendering Git Graph starts no request; entering it and a state answer that
       return new Promise(() => {});
     }),
     page: stub<HTMLElement>({ addEventListener: () => {} }),
-    state: () => ({ enabledRepos: repos, activityRevision: '1' }),
+    state: () => ({ enabledRepos: repos, activityRevision: '1', savedGraphFilters: [] }),
     scope: () => null,
     isActive: () => true,
     render: () => {},

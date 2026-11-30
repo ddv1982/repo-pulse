@@ -2,7 +2,7 @@ import { mkdir, chmod, rm, stat } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
-import { createSavedActivityFilters } from './saved-activity-filters.ts';
+import { createSavedActivityFilters, createSavedGraphFilters } from './saved-activity-filters.ts';
 import { createStore, type Store } from './store.ts';
 import { lockDatabase } from './database-lock.ts';
 import { createSync } from './sync.ts';
@@ -93,6 +93,7 @@ export function createApp({
     browse,
     checkoutGit,
     savedFilters: createSavedActivityFilters(store),
+    savedGraphFilters: createSavedGraphFilters(store),
     onStateRead,
     startedAt: Date.now(),
     reset: createReset(store, sync),
