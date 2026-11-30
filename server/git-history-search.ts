@@ -150,7 +150,13 @@ export function createHistorySearch(run: GitRunner) {
     path: string,
     defaultBranch: string | null | undefined,
     query: GraphQuery,
-    { scope, limit, snapshot, switchable }: { scope: GitGraphScope; limit: number; snapshot?: string; switchable: SwitchableRefs },
+    {
+      scope,
+      limit,
+      snapshot,
+      switchable,
+      signal,
+    }: { scope: GitGraphScope; limit: number; snapshot?: string; switchable: SwitchableRefs; signal?: AbortSignal },
   ): Promise<GitHistorySearch> {
     const { git, tips, labels, summary } = await readGraphContext(run, path, defaultBranch, switchable, scope);
     if (snapshot && snapshot !== summary.snapshot) {
@@ -160,11 +166,14 @@ export function createHistorySearch(run: GitRunner) {
     // Time spent waiting for another request's reading counts toward this request's budget.
     const deadline = Date.now() + READ_BUDGET_MS;
     const extend = async () => {
+      // A request whose client left while it waited its turn reads nothing.
+      signal?.throwIfAborted();
       let found = 0;
       for (const commit of index.commits) if (matchesGraphQuery(commit, query)) found++;
       while (!index.complete && found <= limit && index.commits.length < SEARCH_COMMIT_LIMIT && Date.now() < deadline) {
         const count = Math.min(CHUNK_SIZE, SEARCH_COMMIT_LIMIT - index.commits.length);
-        const { commits, more } = await readCommits(git, tips, index.commits.length, count, CHUNK_BUFFER);
+        // A chunk joins the index only once it is read completely, so stopping mid-read leaves the index as it was.
+        const { commits, more } = await readCommits(git, tips, index.commits.length, count, CHUNK_BUFFER, signal);
         // Git's output limit can force a chunk to be read without message bodies.
         if (commits.some(commit => commit.body === undefined)) index.bodiesMissing = true;
         for (const commit of commits) {

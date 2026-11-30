@@ -11,7 +11,7 @@ export type Upstream = { remote: string; source: string; tracking: string; url: 
 export type GitRunner = (
   path: string,
   args: string[],
-  options?: { guard?: NodeJS.ProcessEnv; input?: string; prepare?: () => Promise<void>; maxBuffer?: number },
+  options?: { guard?: NodeJS.ProcessEnv; input?: string; prepare?: () => Promise<void>; maxBuffer?: number; signal?: AbortSignal },
 ) => Promise<string>;
 
 const exec = promisify(execFile);
@@ -32,13 +32,14 @@ function gitEnvironment() {
   return env;
 }
 
-export const runGit: GitRunner = async (path, args, { guard, input, prepare, maxBuffer = 2 * 1024 * 1024 } = {}) => {
+export const runGit: GitRunner = async (path, args, { guard, input, prepare, maxBuffer = 2 * 1024 * 1024, signal } = {}) => {
   const env = { ...gitEnvironment(), ...guard };
   const command = exec('git', ['-C', path, '-c', 'core.fsmonitor=false', ...args], {
     env,
     timeout: 45_000,
     maxBuffer,
     windowsHide: true,
+    ...(signal ? { signal } : {}),
   });
   if (prepare && input !== undefined) {
     let reply = '';
