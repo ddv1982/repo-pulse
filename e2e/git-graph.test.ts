@@ -152,6 +152,19 @@ test('Git Graph shows a merged branch and exact CI links alongside the Activity 
   await expect(page.locator('.graph-rail path.graph-skip')).not.toHaveCount(0);
   await expect(page.getByRole('status').filter({ hasText: 'Dashed lines skip commits that don’t match' })).toBeVisible();
   await capture(page, 'git-graph-search-phone.png');
+  // Stop during the pause before a search starts keeps it from starting.
+  const searches: string[] = [];
+  const onRequest = (request: import('@playwright/test').Request) => {
+    if (request.url().includes('/graph/search')) searches.push(request.url());
+  };
+  page.on('request', onRequest);
+  await search.fill('Later commit 48');
+  await page.getByRole('button', { name: 'Stop search' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Search stopped' })).toBeVisible();
+  await page.waitForTimeout(500);
+  page.off('request', onRequest);
+  assert.deepEqual(searches, []);
+  await expect(page.getByRole('button', { name: 'Continue search' })).toBeVisible();
   await page.getByRole('button', { name: 'Clear search' }).click();
 
   await page.getByRole('button', { name: 'Load more commits' }).click();

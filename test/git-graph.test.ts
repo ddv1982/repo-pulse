@@ -183,6 +183,11 @@ test('a search reads older history until it finds matches and follows Activity s
   );
   assert.deepEqual(linked.commits[0]?.links, [{ id: linked.commits[1]?.id, skipped: true }]);
 
+  // Message bodies match as written, spaces included, as Activity matches its text.
+  git(local, 'commit', '--allow-empty', '-m', 'Spacing', '-m', 'alpha  beta');
+  assert.equal((await checkoutGit.searchHistory(repo, query('alpha  beta'), options)).commits.length, 1);
+  assert.equal((await checkoutGit.searchHistory(repo, query('alpha beta'), options)).commits.length, 0);
+
   await assert.rejects(checkoutGit.searchHistory(repo, query('login'), { ...options, snapshot: 'f'.repeat(64) }), {
     code: 'GRAPH_CHANGED',
   });
@@ -219,6 +224,21 @@ test('search lines connect each match to its nearest matching ancestors across h
     parents,
     'a hidden merge passes on every matching parent',
   );
+  // Hidden merges over a long history pass their matches on without copying or rescanning them.
+  const merges = Array.from({ length: 20_000 }, (_, i) => ({
+    id: `m${i}`,
+    parents: i % 2 ? [`m${i + 1}`] : [`m${i + 1}`, `m${i + 2}`],
+    author: '',
+    subject: '',
+  }));
+  const started = performance.now();
+  const many = graphLinks(merges, new Set(['m0', 'm19999']));
+  assert.ok(performance.now() - started < 1000, 'link calculation stays fast');
+  assert.deepEqual(many.get('m0'), [
+    { id: 'm19999', skipped: true },
+    // The last merge's second parent is beyond the commits read so far.
+    { id: 'm20000', skipped: true },
+  ]);
   // A dashed line to an ancestor that a solid lane already leads to keeps its own dashed lane.
   const shared = layoutGitGraph([
     { id: 'a', parents: ['c'] },

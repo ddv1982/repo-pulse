@@ -5,7 +5,6 @@
 import type { GitRunner } from './git.ts';
 import type { GitGraphScope, GitHistorySearch, GraphLink } from '../src/contract.ts';
 import { foldSearchText, matchesPersonName } from '../src/search-terms.ts';
-import { searchableBody } from '../src/git-graph.ts';
 import { conflict } from './errors.ts';
 import { labelCommit, readCommits, readGraphContext, type GraphCommit, type SwitchableRefs } from './git-history.ts';
 
@@ -21,12 +20,9 @@ type Entry = GraphCommit & { lower: string; folded: string };
 type Index = { snapshot: string; commits: Entry[]; complete: boolean; busy: Promise<unknown> };
 export type GraphQuery = { needles: string[]; names: string[] };
 
-/**
- * The text a search term can match: SHA, subject, author, email, message body and ref labels, one field per line. The
- * body is matched as the graph shows it, with runs of whitespace as one space.
- */
+/** The text a search term can match: SHA, subject, author, email, message body and ref labels, one field per line. */
 function entry(commit: GraphCommit, refs: string[]): Entry {
-  const fields = [commit.id, commit.subject, commit.author, commit.authorEmail ?? '', searchableBody(commit.body), ...refs];
+  const fields = [commit.id, commit.subject, commit.author, commit.authorEmail ?? '', commit.body ?? '', ...refs];
   const lower = fields.join('\n').toLowerCase();
   return { ...commit, lower, folded: foldSearchText(lower) };
 }
@@ -36,31 +32,46 @@ export function matchesGraphQuery(commit: Entry, { needles, names }: GraphQuery)
   return !needles.length || needles.some(needle => commit.lower.includes(needle) || commit.folded.includes(foldSearchText(needle)));
 }
 
+/** The most lines one match draws to older matches; more would not fit a readable graph. */
+const MAX_LINKS = 32;
+
 /**
- * The lines from each match to its nearest matching ancestors. A commit that does not match passes its own nearest
- * matches on to its children, so the filtered graph keeps the shape of the history; a line through hidden commits is
- * `skipped`. A parent the index has not read yet keeps its own ID, and the graph draws that line off the bottom.
+ * The lines from each match to its nearest matching ancestors. A commit that does not match passes the IDs of its own
+ * nearest matches on to its children, so the filtered graph keeps the shape of the history; a line through hidden
+ * commits is `skipped`. A parent the index has not read yet keeps its own ID, and the graph draws that line off the
+ * bottom. A hidden commit with one parent shares its parent's list, so a long run of hidden commits costs nothing extra.
  */
 export function graphLinks(commits: GraphCommit[], matches: Set<string>) {
   const known = new Set(commits.map(commit => commit.id));
-  const nearest = new Map<string, GraphLink[]>();
+  const nearest = new Map<string, string[]>();
   const links = new Map<string, GraphLink[]>();
+  const hidden = (id: string) => known.has(id) && !matches.has(id);
+  const reach = (parent: string) => (hidden(parent) ? (nearest.get(parent) ?? []) : [parent]);
   // Graph order lists every child before its parents, so walking it backwards meets parents first.
   for (let i = commits.length - 1; i >= 0; i--) {
     const commit = commits[i];
     if (!commit) continue;
-    const found: GraphLink[] = [];
+    if (!matches.has(commit.id)) {
+      const [only, ...others] = commit.parents;
+      if (only !== undefined && !others.length) nearest.set(commit.id, reach(only));
+      else {
+        const ids = new Set<string>();
+        for (const parent of commit.parents) for (const id of reach(parent)) if (ids.size < MAX_LINKS) ids.add(id);
+        nearest.set(commit.id, [...ids]);
+      }
+      continue;
+    }
+    const found = new Map<string, boolean>();
     for (const parent of commit.parents) {
-      const via = !known.has(parent) || matches.has(parent) ? [{ id: parent, skipped: false }] : (nearest.get(parent) ?? []);
-      for (const link of via) {
-        const skipped = link.skipped || (known.has(parent) && !matches.has(parent));
-        const existing = found.find(item => item.id === link.id);
-        if (!existing) found.push({ id: link.id, skipped });
-        else if (!skipped) existing.skipped = false;
+      for (const id of reach(parent)) {
+        if (found.size >= MAX_LINKS && !found.has(id)) break;
+        found.set(id, (found.get(id) ?? true) && hidden(parent));
       }
     }
-    if (matches.has(commit.id)) links.set(commit.id, found);
-    else nearest.set(commit.id, found);
+    links.set(
+      commit.id,
+      [...found].map(([id, skipped]) => ({ id, skipped })),
+    );
   }
   return links;
 }
