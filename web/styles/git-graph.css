@@ -252,6 +252,9 @@
 .graph-search .toolbar {
   margin-bottom: 0;
 }
+.graph-filter-bar {
+  margin-bottom: 0;
+}
 .graph-search .filter-actions {
   margin-block: var(--space-2);
 }

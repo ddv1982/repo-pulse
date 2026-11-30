@@ -1,3 +1,4 @@
+import { activityFilterLabel } from './activity-text.ts';
 /** `dashed` marks a line that skips commits a search hid. */
 type Lane = { id: string; color: number; dashed?: boolean };
 type Segment = { from: number; to: number; color: number; dashed?: boolean };
@@ -49,4 +50,24 @@ export function layoutGitGraph(commits: Commit[]) {
     return { slot, color, incoming, through, outgoing };
   });
   return { rows, width };
+}
+
+/**
+ * The Git Graph Type filter, in Activity's filter format: commits a pull request was merged as (`pr`), commits CI ran
+ * on (`build`), commits whose linked pull request or CI run has a status (`status:<id>`), and, from the graph's own
+ * columns, tagged commits, branch tips and merge commits.
+ */
+const GRAPH_TYPES: Record<string, string> = {
+  '': 'All commits',
+  pr: 'Pull requests',
+  build: 'CI runs',
+  tag: 'Tags',
+  branch: 'Branch tips',
+  merge: 'Merge commits',
+};
+
+export const isGraphType = (value: string) => Object.hasOwn(GRAPH_TYPES, value) || /^status:[a-z-]{1,40}$/.test(value);
+
+export function graphTypeLabel(value: string) {
+  return GRAPH_TYPES[value] ?? activityFilterLabel(value);
 }
