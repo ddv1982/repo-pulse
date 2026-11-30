@@ -150,17 +150,19 @@ export function createGitGraph({ read, find, render }: Options) {
       finding?.abort();
       state = empty;
     },
-    /** The checkout moved under the shown commits: the search results while a search is shown, else the history. */
-    markChanged(snapshot: string) {
+    /**
+     * The checkout's history is now at `latest`: the search results and the unfiltered history behind them are each
+     * stale if they came from another snapshot.
+     */
+    markOutdated(latest: string) {
       const { found } = state;
       let marked = false;
-      if (found?.result?.snapshot === snapshot && !found.changed) {
+      if (found?.result && found.result.snapshot !== latest && !found.changed) {
         finding?.abort();
         state = { ...state, found: { ...found, searching: false, changed: true } };
         marked = true;
       }
-      // The unfiltered history behind a search can share the outdated snapshot; it is stale too.
-      if (state.page?.snapshot === snapshot && !state.changed) {
+      if (state.page && state.page.snapshot !== latest && !state.changed) {
         reading?.abort();
         state = { ...state, loading: false, changed: true, error: '' };
         marked = true;
@@ -334,20 +336,25 @@ export function createGraphController({
     if (!shown || (!mutated && probing?.repoId === repoId && probing.snapshot === shown)) return;
     const current = { repoId, snapshot: shown };
     probing = current;
-    let matches = false;
+    let latest: string | undefined;
     try {
-      const { snapshot } = await request('GET /api/repos/:id/graph/snapshot', { params: { id: repoId }, query: { scope: graphScope } });
-      matches = snapshot === current.snapshot;
+      ({ snapshot: latest } = await request('GET /api/repos/:id/graph/snapshot', {
+        params: { id: repoId },
+        query: { scope: graphScope },
+      }));
     } catch {
       // A checkout can disappear or become unreadable after the history loaded.
     }
     if (probing !== current) return;
     probing = undefined;
-    if (matches || !isActive() || history.state.repoId !== repoId || history.snapshot !== current.snapshot) return;
-    if (mutated) {
+    if (latest === undefined || !isActive() || history.state.repoId !== repoId || history.snapshot !== current.snapshot) return;
+    if (latest === current.snapshot) {
+      // The shown commits are current; the history behind a search may still be older.
+      if (!mutated) history.markOutdated(latest);
+    } else if (mutated) {
       reloadHistory();
     } else {
-      history.markChanged(current.snapshot);
+      history.markOutdated(latest);
       readCheckout();
     }
   }
@@ -613,7 +620,7 @@ function messageExcerpt(body: string | undefined, ranges: Range[] | undefined) {
   const first = Math.min(...ranges.map(([start]) => start));
   const start = Math.max(0, first - 48);
   const end = Math.min(text.length, start + 180);
-  return html`<span class="graph-match-detail"><span class="sr">Message body: </span>${start > 0 ? '…' : ''}${highlight(
+  return html`<span class="graph-match-detail graph-match-body"><span class="sr">Message body: </span>${start > 0 ? '…' : ''}${highlight(
     text.slice(start, end),
     ranges.filter(([, to]) => to > start).map(([from, to]) => [Math.max(0, from - start), to - start]),
   )}${end < text.length ? '…' : ''}</span>`;

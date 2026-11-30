@@ -267,6 +267,9 @@
   font-weight: 700;
   text-decoration: underline;
 }
+.graph-match-body {
+  white-space: pre-wrap;
+}
 .graph-match-detail {
   grid-column: 1 / -1;
   color: var(--muted-foreground);
