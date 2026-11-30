@@ -166,6 +166,20 @@ test('Git Graph shows a merged branch and exact CI links alongside the Activity 
   await page.getByRole('button', { name: 'Clear filter' }).click();
   await expect(typeToggle).toHaveText(/All commits/);
   await expect(rows).toHaveCount(3);
+  // Folded filters reappear when the screen widens, and the Type menu is not clipped when few commits are shown.
+  await page.getByRole('button', { name: 'Filters', exact: true }).click();
+  await expect(search).toBeHidden();
+  await page.setViewportSize({ width: 1280, height: 844 });
+  await expect(search).toBeVisible();
+  await search.fill('nothing matches this');
+  await expect(page.getByText('No commits match these filters.')).toBeVisible();
+  await typeToggle.click();
+  await page.getByRole('option', { name: 'Merge commits', exact: true }).click();
+  await expect(typeToggle).toHaveText(/Merge commits/);
+  await page.getByRole('button', { name: 'Clear filter' }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Filters', exact: true }).click();
+  await expect(rows).toHaveCount(3);
 
   // A match older than the first page is found without asking for older history.
   for (let i = 0; i < 50; i++) git(local, 'commit', '--allow-empty', '-m', `Later commit ${i}`);
