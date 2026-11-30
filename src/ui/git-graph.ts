@@ -337,17 +337,20 @@ export function createGraphController({
     return { repos, repo };
   }
 
-  /** The search the filters ask for, `null` when they show the whole history, or `undefined` while one is invalid. */
-  function filters(): GraphSearchQuery | null | undefined {
+  /**
+   * The search the filters ask for, or `null` when they show the whole history. While the search text is invalid, only
+   * the Type filter applies, so the graph never shows commits the active Type excludes.
+   */
+  function filters(): GraphSearchQuery | null {
     const parsed = parseGraphSearch(query);
-    if (parsed?.error) return undefined;
+    if (parsed?.error) return type ? { search: '', people: '', type } : null;
     return parsed || type ? { search: parsed?.search ?? '', people: parsed?.people ?? '', type } : null;
   }
 
   /** Searches the shown history with the current filters, or shows the whole history when none is set. */
   function runSearch() {
     clearTimeout(searchTimer);
-    void history.search(filters() ?? null);
+    void history.search(filters());
   }
 
   /** Remembers the filters for this browser session, as Activity does. */
