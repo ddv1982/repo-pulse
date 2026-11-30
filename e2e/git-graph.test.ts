@@ -609,8 +609,12 @@ test('saved filters sit at the end of the filter row on Activity and Git Graph, 
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(page.locator(search)).toBeHidden();
     await expect(save).toBeVisible();
-    const [toggle, phoneSave] = await Promise.all([page.locator(`#${route}-filters-toggle`).boundingBox(), save.boundingBox()]);
-    assert.ok(toggle && phoneSave && Math.abs(toggle.y - phoneSave.y) < 2, `${route}: Save filter lines up with Filters`);
+    // The saved filter controls start beside Filters; with longer text they can continue on the next line.
+    const [toggle, first] = await Promise.all([
+      page.locator(`#${route}-filters-toggle`).boundingBox(),
+      page.locator('.saved-filters > :first-child').boundingBox(),
+    ]);
+    assert.ok(toggle && first && Math.abs(toggle.y - first.y) < 2, `${route}: saved filters line up with Filters`);
     await capture(page, `saved-filters-${route}-phone.png`);
   }
 });
