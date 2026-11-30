@@ -612,9 +612,10 @@ test('saved filters sit at the end of the filter row on Activity and Git Graph, 
     // The saved filter controls start beside Filters; with longer text they can continue on the next line.
     const [toggle, first] = await Promise.all([
       page.locator(`#${route}-filters-toggle`).boundingBox(),
-      page.locator('.saved-filters > :first-child').boundingBox(),
+      page.locator('.saved-filters button').first().boundingBox(),
     ]);
-    assert.ok(toggle && first && Math.abs(toggle.y - first.y) < 2, `${route}: saved filters line up with Filters`);
+    const middle = (box: { y: number; height: number }) => box.y + box.height / 2;
+    assert.ok(toggle && first && Math.abs(middle(toggle) - middle(first)) < 2, `${route}: saved filters line up with Filters`);
     await capture(page, `saved-filters-${route}-phone.png`);
   }
 });
