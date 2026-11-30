@@ -12,9 +12,14 @@ import { gitHistorySnapshot, labelCommit, readCommits, readGraphContext, type Gr
 export const SEARCH_COMMIT_LIMIT = 100_000;
 /** How long one search request may read history before it answers with what it has. */
 const READ_BUDGET_MS = 1000;
+/**
+ * The first read takes this many commits; each later one takes as many as the index already holds, up to
+ * `MAX_CHUNK`. Each `git log` call walks the history again to its offset, so fewer, larger reads finish sooner.
+ */
 const CHUNK_SIZE = 2000;
-/** Output allowed for one chunk; a chunk over it is read again in halves. */
-const CHUNK_BUFFER = 32 * 1024 * 1024;
+const MAX_CHUNK = 16_000;
+/** Output allowed per commit of a read; a read over it is read again in halves. */
+const BUFFER_PER_COMMIT = 16 * 1024;
 
 type Entry = GraphCommit & { lower: string; folded: string; tag: boolean; branch: boolean };
 type Index = { snapshot: string; commits: Entry[]; complete: boolean; bodiesMissing: boolean; busy: Promise<unknown> };
@@ -178,8 +183,8 @@ export function createHistorySearch(run: GitRunner) {
       const read = () => index.commits.length + staged.length;
       let readAny = false;
       while (!complete && found <= limit && read() < SEARCH_COMMIT_LIMIT && Date.now() < deadline) {
-        const count = Math.min(CHUNK_SIZE, SEARCH_COMMIT_LIMIT - read());
-        const { commits, more } = await readCommits(git, tips, read(), count, CHUNK_BUFFER, signal);
+        const count = Math.min(Math.max(CHUNK_SIZE, Math.min(read(), MAX_CHUNK)), SEARCH_COMMIT_LIMIT - read());
+        const { commits, more } = await readCommits(git, tips, read(), count, count * BUFFER_PER_COMMIT, signal);
         readAny = true;
         // A commit whose own message exceeds Git's output limit is read without its body.
         if (commits.some(commit => commit.body === undefined)) bodiesMissing = true;
