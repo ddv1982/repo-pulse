@@ -258,18 +258,21 @@ test('search lines connect each match to its nearest matching ancestors across h
   // A match reached both ways is drawn solid and leaves its dashed slot to another line.
   const overlap = graphLinks(
     [
-      { id: 'merge', parents: ['hub', 't0'], author: '', subject: '' },
+      { id: 'merge', parents: ['hub', 't0', 'side'], author: '', subject: '' },
       { id: 'hub', parents: tips, author: '', subject: '' },
+      { id: 'side', parents: ['extra'], author: '', subject: '' },
       ...tips.map(id => ({ id, parents: [], author: '', subject: '' })),
+      { id: 'extra', parents: [], author: '', subject: '' },
     ],
-    new Set(['merge', ...tips]),
+    new Set(['merge', 'extra', ...tips]),
   );
   assert.deepEqual(
     overlap.get('merge')?.find(link => link.id === 't0'),
     { id: 't0', skipped: false },
   );
-  // The hidden hub passes on its first 32 matches; t0 among them is drawn solid, so 31 stay dashed.
-  assert.equal(overlap.get('merge')?.filter(link => link.skipped).length, 31);
+  // The hub passes on its first 32 matches; t0 among them is solid, so the side branch's match takes the free slot.
+  assert.equal(overlap.get('merge')?.filter(link => link.skipped).length, 32);
+  assert.ok(overlap.get('merge')?.some(link => link.id === 'extra'));
   // A dashed line to an ancestor that a solid lane already leads to keeps its own dashed lane.
   const shared = layoutGitGraph([
     { id: 'a', parents: ['c'] },

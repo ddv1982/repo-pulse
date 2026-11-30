@@ -154,16 +154,16 @@ export function createGitGraph({ read, find, render }: Options) {
      * The checkout's history is now at `latest`: the search results and the unfiltered history behind them are each
      * stale if they came from another snapshot.
      */
-    markOutdated(latest: string, checked: { found: string | undefined; page: string | undefined }) {
+    markOutdated(latest: string, checked: { found: GitHistorySearch | null | undefined; page: GitHistoryPage | null }) {
       const { found } = state;
       let marked = false;
       // Only views still showing what the check compared: a view that reloaded meanwhile is checked next time.
-      if (found?.result && found.result.snapshot === checked.found && found.result.snapshot !== latest && !found.changed) {
+      if (found?.result && found.result === checked.found && found.result.snapshot !== latest && !found.changed) {
         finding?.abort();
         state = { ...state, found: { ...found, searching: false, changed: true } };
         marked = true;
       }
-      if (state.page && state.page.snapshot === checked.page && state.page.snapshot !== latest && !state.changed) {
+      if (state.page && state.page === checked.page && state.page.snapshot !== latest && !state.changed) {
         reading?.abort();
         state = { ...state, loading: false, changed: true, error: '' };
         marked = true;
@@ -336,7 +336,7 @@ export function createGraphController({
     }
     if (!shown || (!mutated && probing?.repoId === repoId && probing.snapshot === shown)) return;
     const current = { repoId, snapshot: shown };
-    const checked = { found: history.state.found?.result?.snapshot, page: history.state.page?.snapshot };
+    const checked = { found: history.state.found?.result, page: history.state.page };
     probing = current;
     let latest: string | undefined;
     try {
