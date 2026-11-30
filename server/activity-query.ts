@@ -3,7 +3,7 @@ import { applyCiSummary, ciAttempt, type CiAttempt } from './activity-ci-summary
 import { activityHighlights, attachHighlights } from './activity-highlights.ts';
 import { activityCi } from './activity-ci.ts';
 import { matchesPeople } from './activity-people.ts';
-import { PEOPLE_LIMIT_MESSAGE, foldSearchText, parseSearchTerms, peopleNames } from '../src/search-terms.ts';
+import { PEOPLE_LIMIT_MESSAGE, foldSearchText, mayMatchNames, nameTerms, parseSearchTerms, peopleNames } from '../src/search-terms.ts';
 import { projectActivity } from '../src/activity.ts';
 import { treeBranchRefs, treePullRequestSource } from '../src/activity-tree.ts';
 import { activityFilterLabel, labels, parseActivityFilter } from '../src/activity-text.ts';
@@ -102,6 +102,8 @@ function memberScope(
     conditions.push(selected.length ? `e.repo_id IN (${selected.map(() => '?').join(',')})` : '0');
     params.push(...selected);
   }
+  // A text term of two or more words also matches a person by word starts, as People does.
+  const names = nameTerms(needles);
   if (needles.length) {
     const repoName = "json_extract(r.data,'$.name')";
     const match = `instr(m.search_text,?)>0 OR instr(lower(${repoName}),?)>0`;
@@ -113,14 +115,15 @@ function memberScope(
       WHEN ${direct.map(() => match).join(' OR ')} THEN 1
       WHEN m.search_text GLOB '*[^ -~]*' AND matches_folded(m.search_text,${placeholders}) THEN 1
       WHEN ${repoName} GLOB '*[^ -~]*' AND matches_folded(${repoName},${placeholders}) THEN 1
+      ${names.length ? `WHEN matches_name_terms(m.search_text,e.id,e.data,n.data,${names.map(() => '?').join(',')}) THEN 1` : ''}
       ELSE 0 END)`);
-    params.push(...direct.flatMap(needle => [needle, needle]), ...folded, ...folded);
+    params.push(...direct.flatMap(needle => [needle, needle]), ...folded, ...folded, ...names);
   }
   if (people.length) {
     conditions.push(`matches_people(e.id,e.data,n.data,${people.map(() => '?').join(',')})`);
     params.push(...people);
   }
-  return { maxSequence, scope: conditions.join(' AND '), params, people: people.length > 0 };
+  return { maxSequence, scope: conditions.join(' AND '), params, people: people.length > 0 || names.length > 0 };
 }
 
 function highlightScope(
@@ -509,6 +512,12 @@ export function createActivityQuery(
   db.function('matches_people', { deterministic: true, varargs: true }, (id, data, enrichment, ...terms) =>
     Number(matchesPeople(hydrate({ id, data, enrichment }), terms.map(String))),
   );
+  // Every name People reads is in the member's search text, so a row whose text lacks a term's words is skipped unread.
+  db.function('matches_name_terms', { deterministic: true, varargs: true }, (text, id, data, enrichment, ...terms) => {
+    const names = terms.map(String);
+    if (typeof text !== 'string' || !mayMatchNames(text, names)) return 0;
+    return Number(matchesPeople(hydrate({ id, data, enrichment }), names));
+  });
   function readScope({ repoIds, activityFilter = '', search = '', people = '' }: ActivityRequest) {
     if (typeof search !== 'string' || typeof people !== 'string' || typeof activityFilter !== 'string') {
       throw invalid('Invalid activity filter.', 'BAD_REQUEST');

@@ -1016,6 +1016,43 @@ test('Activity search finds short names across accents and People matches name f
   }
 });
 
+test('a plain search of two or more words also finds people by word starts, as People does', () => {
+  const store = setup();
+  try {
+    store.insertEvents([
+      event('ada', { actor: 'Ada Voorbeeld' }),
+      event('joost', { actor: 'Joost de Proef' }),
+      event('closer', { kind: 'pr', actor: 'Chris', data: { closedBy: 'Joost de Proef' } }),
+      event('vote', { kind: 'pr', actor: 'Chris', data: { voteChanges: [{ name: 'Joost de Proef', vote: 10 }] } }),
+      event('assigned', { kind: 'pr', actor: 'Chris', data: { reviewers: [stub<Reviewer>({ name: 'Joost de Proef' })] } }),
+      event('branch', { branch: 'joost/x/proef' }),
+      event('title', { title: 'Joost X Proef' }),
+      event('linked', { actor: 'Microsoft.VisualStudio.Services.TFS' }),
+    ]);
+    store.enrichEvent('linked', { mergeEvidence: { prs: [{ pullRequestId: 12, closedBy: { displayName: 'Joost de Proef' } }] } });
+    const ids = (filters: ActivityRequest) =>
+      store
+        .queryActivity(filters)
+        .items.flatMap(item => item.eventIds)
+        .sort();
+    // The people People would find, but not a branch or title that only holds the same words.
+    assert.deepEqual(ids({ search: 'ada voorbeeld, joost proef' }), ['ada', 'closer', 'joost', 'linked', 'vote']);
+    assert.deepEqual(ids({ search: 'joost proef' }), ids({ people: 'joost proef' }));
+    // Words keep their order; People still narrows; a single word is still found anywhere in the text.
+    assert.deepEqual(ids({ search: 'proef joost' }), []);
+    assert.deepEqual(ids({ search: 'joost proef', people: 'ada' }), []);
+    assert.deepEqual(ids({ search: 'joost proef', people: 'chris' }), ['closer', 'vote']);
+    assert.deepEqual(ids({ search: 'proef' }), ['assigned', 'branch', 'closer', 'joost', 'linked', 'title', 'vote']);
+    // Counts and later pages agree with the matches.
+    const first = store.queryActivity({ search: 'ada voorbeeld, joost proef', limit: 2 });
+    const rest = store.queryActivity({ search: 'ada voorbeeld, joost proef', cursor: first.nextCursor ?? undefined });
+    assert.equal(first.total, 5);
+    assert.equal([...first.items, ...rest.items].length, 5);
+  } finally {
+    store.close();
+  }
+});
+
 test('name search preserves decomposed non-Latin text and handles punctuation within name fragments', () => {
   const store = setup();
   try {
