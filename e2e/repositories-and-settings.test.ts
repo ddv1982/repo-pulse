@@ -20,6 +20,7 @@ test('all branches remain visible without rules, with working settings', async t
   const app = await setup(t);
   const { page } = app;
   await page.reload();
+  await expect(page.locator('#header').getByText('Azure CLI', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Rules', exact: true })).toHaveCount(0);
   await expect(page.getByRole('checkbox', { name: 'Show muted', exact: true })).toHaveCount(0);
   await expect(page.locator('li[data-event-id="demo-branch-1"]')).toBeVisible();
@@ -81,12 +82,13 @@ test('empty live startup detects existing CLI locally and prompts only local rep
   const store = createStore();
   defer(t, () => store.close());
   const commands: string[] = [];
+  let account = 'tester@example.test';
   const cli = createAzureCli({
     executor: async args => {
       commands.push(args.slice(0, 2).join(' '));
       if (args[0] === 'version') return { 'azure-cli': '2.93.0' };
       if (args[0] === 'extension') return { version: '1.0.2' };
-      if (args[0] === 'account') return { user: { name: 'tester@example.test' } };
+      if (args[0] === 'account') return { user: { name: account } };
       throw new Error(`Unexpected Azure CLI call: ${args.join(' ')}`);
     },
   });
@@ -103,16 +105,32 @@ test('empty live startup detects existing CLI locally and prompts only local rep
   await expect(page.getByText('No repositories watched yet.')).toBeVisible();
   await expect(page.locator('#connection-status').getByRole('button', { name: 'Check again' })).toBeVisible();
   await expect(page.locator('#connection-status')).toContainText('Using existing Azure CLI');
+  await expect(page.locator('#header').getByText('tester@example.test', { exact: true })).toBeVisible();
+  await expect(page.locator('#header').getByText('Azure CLI', { exact: true })).toBeVisible();
   await expect(page.locator('input[type="url"]')).toHaveCount(0);
   await sync.tick();
   const state = await (await fetch(url + '/api/state')).json();
   assert.equal(state.demo, false);
-  assert.ok(state.diagnostics.totalStarts > 0 && state.diagnostics.totalStarts <= 3, 'only cached local CLI/extension/account checks');
+  assert.ok(state.diagnostics.totalStarts > 0 && state.diagnostics.totalStarts <= 3, 'only local CLI/extension/account checks');
   assert.deepEqual(
     [...new Set(commands)].sort(),
     ['account show', 'extension show', 'version'],
     'no Azure reads before a repository is watched',
   );
+  const recheck = page.locator('#connection-status').getByRole('button', { name: 'Check again' });
+  account = '';
+  await recheck.click();
+  await expect(page.locator('#header').getByText('Azure CLI', { exact: true })).toHaveCount(0);
+  account = 'a-long-azure-cli-account-name-that-needs-room@example.test';
+  await recheck.click();
+  const name = page.locator('#header').getByTitle(account, { exact: true });
+  await expect(name).toBeVisible();
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await expect(name).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 800 });
+  await expect(name).toBeInViewport();
+  await expect(page.getByRole('group', { name: 'Theme' })).toBeInViewport({ ratio: 1 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 });
 
 test('first repository onboarding can reach Activity without a reload', async t => {
@@ -132,7 +150,7 @@ test('searchable picker selects multiple checkouts, disambiguates remotes and on
   const { page, store, calls } = await setupPicker(t);
   const search = page.getByRole('combobox', { name: 'Search local repositories' });
   await expect(page.getByText('Using existing Azure CLI', { exact: false })).toBeVisible();
-  await expect(page.getByText('existing@example.test', { exact: true })).toBeVisible();
+  await expect(page.locator('#connection-status').getByText('existing@example.test', { exact: true })).toBeVisible();
   await expect(page.locator('input[type="url"]')).toHaveCount(0);
   await search.focus();
   await expect(page.getByRole('option')).toHaveCount(4);

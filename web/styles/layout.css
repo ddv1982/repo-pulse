@@ -105,6 +105,54 @@ header.app {
   justify-content: flex-end;
   gap: var(--space-2);
 }
+.azure-cli-identity {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  color: var(--muted-foreground);
+}
+.azure-cli-name {
+  min-width: 0;
+  max-width: 24ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+}
+.azure-cli-badge {
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 6px;
+  background: var(--muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+@media (max-width: 639px) {
+  header.app:has(.azure-cli-identity) {
+    align-items: start;
+  }
+  .header-actions:has(.azure-cli-identity) {
+    display: grid;
+    grid-template-columns: auto auto;
+    justify-items: end;
+    justify-content: end;
+  }
+  .azure-cli-identity {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    max-width: calc(100vw - 9rem);
+  }
+  .azure-cli-name {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .header-actions:has(.azure-cli-identity) .seg.theme {
+    grid-column: 2;
+    grid-row: 1;
+  }
+}
 .header-auto {
   display: flex;
   align-items: center;
