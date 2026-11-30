@@ -177,7 +177,10 @@ test('Git Graph shows a merged branch and exact CI links alongside the Activity 
   await page.getByRole('option', { name: 'Merge commits', exact: true }).click();
   await expect(typeToggle).toHaveText(/Merge commits/);
   await page.getByRole('button', { name: 'Clear filter' }).click();
+  // Narrowing hides the focused search inside the folded filters; focus moves to the Filters button.
+  await search.focus();
   await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole('button', { name: 'Filters', exact: true })).toBeFocused();
   await page.getByRole('button', { name: 'Filters', exact: true }).click();
   await expect(rows).toHaveCount(3);
 

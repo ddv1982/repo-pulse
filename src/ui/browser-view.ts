@@ -35,6 +35,7 @@ export function replacementFocus(id: string) {
     return trigger?.checkVisibility() ? trigger : document.getElementById('graph-filters-toggle');
   }
   if (id === 'graph-filters-toggle') return document.getElementById('graph-search');
+  if (id === 'graph-search' || id === 'graph-scope') return document.getElementById('graph-filters-toggle');
   const filterTrigger =
     id === 'kind-toggle' || id.startsWith('kind-option-') || id.startsWith('summary-ci-')
       ? 'kind-toggle'
