@@ -17,7 +17,7 @@ import { graphHighlights, parseGraphSearch, type Hits, type Range } from './git-
 import { ciTime, emptyHtml, fullDateTime, html } from './format.ts';
 import { canSwitch, renderCheckoutBar } from './checkout-render.ts';
 import type { CheckoutSnapshot } from './checkout.ts';
-import { renderSearchHelp, renderSearchInput } from './search-field.ts';
+import { clearedByBrowser, renderSearchHelp, renderSearchInput } from './search-field.ts';
 import { all, checked } from './dom.ts';
 import type { Actions } from './actions.ts';
 import { action } from './actions.ts';
@@ -686,8 +686,17 @@ export function createGraphController({
         clearTimeout(searchTimer);
         if (history.stopSearch()) render();
       },
-      'search-graph': element => {
-        if (element instanceof HTMLInputElement) search(element.value);
+      'search-graph': (element, event) => {
+        if (!(element instanceof HTMLInputElement)) return;
+        // Clearing the box stops using the saved filter, as Clear filter does, rather than leaving it to be updated.
+        const saved = selectedSaved();
+        if (
+          saved &&
+          clearedByBrowser(element, event) &&
+          isGraphFilterModified(saved.filters, { ...currentFilters(), search: '', people: '' })
+        )
+          savedFilterId = '';
+        search(element.value);
       },
       'choose-graph-scope': element => {
         if (!(element instanceof HTMLSelectElement)) return;
