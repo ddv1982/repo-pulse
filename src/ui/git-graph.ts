@@ -59,7 +59,7 @@ type Options = {
   render: () => void;
 };
 
-/** One page of search results; Load more matches asks for this many more, up to the most one answer can hold. */
+/** One page of search results; Load older matches asks for this many more, up to the most one answer can hold. */
 export const SEARCH_PAGE = 50;
 const SEARCH_MAX = 1000;
 const isChanged = (error: unknown) => error instanceof Error && 'code' in error && error.code === 'GRAPH_CHANGED';
@@ -752,12 +752,15 @@ const plural = (count: number, word: string) =>
 function foundStatus({ result, searching, stopped, limit }: Found, scope: GitGraphScope) {
   if (!result) return searching ? 'Searching Git history…' : stopped ? 'Search stopped' : '';
   const parts = [
-    plural(result.commits.length, 'match') + (result.more && !searching ? ' shown' : ''),
+    // A full window shows the newest matches of any term; older ones follow with Load older matches.
+    result.more && !searching
+      ? `${result.commits.length >= limit ? 'Newest ' : ''}${plural(result.commits.length, 'match')} shown`
+      : plural(result.commits.length, 'match'),
     `${plural(result.searched, 'commit')} searched`,
     scopeText(scope),
   ];
   if (result.more && !searching && limit >= SEARCH_MAX && result.commits.length >= SEARCH_MAX)
-    parts.push(`Showing the first ${plural(SEARCH_MAX, 'match')}; refine the search to see others`);
+    parts.push(`Showing the newest ${plural(SEARCH_MAX, 'match')}; refine the search to see others`);
   if (searching) parts.push('Searching older commits…');
   else if (result.complete) parts.push('End of available history');
   else if (result.capped) parts.push(`Searched the most recent ${plural(result.searched, 'commit')}`);
@@ -792,7 +795,7 @@ function searchAction(found: Found) {
     return html`<button type="button" class="btn" id="graph-stop-search" ${action('stop-graph-search')}>Stop search</button>`;
   if (result && result.commits.length >= found.limit)
     return result.more && found.limit < SEARCH_MAX
-      ? html`<button type="button" class="btn" id="graph-more-matches" ${action('more-graph-matches')}>Load more matches</button>`
+      ? html`<button type="button" class="btn" id="graph-more-matches" ${action('more-graph-matches')}>Load older matches</button>`
       : emptyHtml;
   return !result || result.more || found.error
     ? html`<button type="button" class="btn" id="graph-continue-search" ${action('continue-graph-search')}>${found.error ? 'Retry search' : 'Continue search'}</button>`
