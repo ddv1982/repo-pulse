@@ -324,6 +324,7 @@ const connectionState = (fields: Partial<ConnectionState>): ConnectionState => (
 const settingsConnections = [
   // A reachable CLI shows the repository check's message rather than its own.
   connectionState({
+    local: { ...connection('connection', ['message']), available: true },
     results: new Map([
       [
         repo.id,
@@ -335,9 +336,9 @@ const settingsConnections = [
       ],
     ]),
   }),
-  connectionState({ results: new Map([[repo.id, connection('failedConnection')]]) }),
+  connectionState({ local: connection('failedConnection'), results: new Map([[repo.id, connection('failedConnection')]]) }),
   // Before a repository is checked, Settings shows the CLI that the first check found.
-  connectionState({ local: connection('localConnection', ['message']) }),
+  connectionState({ local: { ...connection('localConnection', ['message']), available: true } }),
 ];
 const pickerConnection = connection('pickerConnection', ['version', 'extension']);
 
@@ -482,9 +483,7 @@ const views: Record<string, View> = {
     ],
   },
   repositories: {
-    render: () => [
-      renderRepositories(state, { connection: { results: new Map([['', pickerConnection]]) } }, { [repo.id]: present(checkouts.blocked) }),
-    ],
+    render: () => [renderRepositories(state, { connection: { local: pickerConnection } }, { [repo.id]: present(checkouts.blocked) })],
     shows: [
       'pickerConnection.account.name',
       'pickerConnection.message',

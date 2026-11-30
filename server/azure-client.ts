@@ -229,22 +229,20 @@ export function createAzureClient({ cli, now = Date.now }: { cli?: AzureClientCl
   };
   return {
     async checkConnection(organization?: string, repository?: AzureRepo): Promise<ConnectionStatus> {
+      const result: ConnectionStatus = {
+        available: true,
+        signedIn: false,
+        message:
+          'Azure CLI and the DevOps extension are already installed. Existing CLI credentials will be used when you add a repository.',
+      };
       try {
         const version = await cached('cli-version', () => cli.run(['version']), 300_000);
-        const extension = await cached('cli-extension', () => cli.run(['extension', 'show', '--name', 'azure-devops']), 300_000);
-        const result: ConnectionStatus = {
-          available: true,
-          version: textOf(fieldOf(version, 'azure-cli')),
-          extension: textOf(fieldOf(extension, 'version')),
-          signedIn: false,
-          message:
-            'Azure CLI and the DevOps extension are already installed. Existing CLI credentials will be used when you add a repository.',
-        };
+        result.version = textOf(fieldOf(version, 'azure-cli'));
         // account show reads local account metadata only; it never acquires, prints or returns a token.
         try {
-          const account = await cached('cli-account', () => cli.run(['account', 'show']), 30_000);
-          const name = fieldOf(fieldOf(account, 'user'), 'name');
-          if (typeof name === 'string' && name) {
+          const account = await cli.run(['account', 'show']);
+          const name = textOf(fieldOf(fieldOf(account, 'user'), 'name'))?.trim();
+          if (name) {
             result.signedIn = true;
             result.account = { name };
             result.message = 'Existing Azure CLI sign-in detected. No additional setup is needed; choose repositories to watch.';
@@ -253,6 +251,8 @@ export function createAzureClient({ cli, now = Date.now }: { cli?: AzureClientCl
           // The DevOps extension may already use its own configured credentials.
           // Lack of an Entra account must not force a redundant login/setup flow.
         }
+        const extension = await cached('cli-extension', () => cli.run(['extension', 'show', '--name', 'azure-devops']), 300_000);
+        result.extension = textOf(fieldOf(extension, 'version'));
         if (repository || organization) {
           const org = normalizeOrganization(repository?.organization ?? organization);
           const verify = async () => {
@@ -300,7 +300,7 @@ export function createAzureClient({ cli, now = Date.now }: { cli?: AzureClientCl
         return result;
       } catch (caught) {
         const error = caught as { code?: string; message: string };
-        return { available: false, code: error.code || 'CLI_ERROR', message: error.message };
+        return { ...result, available: false, code: error.code || 'CLI_ERROR', message: error.message };
       }
     },
     async resolveRepository(input: string | RepositoryInput): Promise<ResolvedRepository> {
