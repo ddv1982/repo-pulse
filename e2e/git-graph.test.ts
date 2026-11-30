@@ -85,9 +85,11 @@ test('Git Graph shows a merged branch and exact CI links alongside the Activity 
   await expect(page.getByRole('link', { name: 'CI · Failed' })).toHaveCount(0);
   await expect(page.locator(`#commit-${head} .graph-ref[title="${longRef}"]`)).toBeVisible();
   const search = page.getByRole('searchbox', { name: 'Search commits' });
-  await expect(page.getByRole('searchbox')).toHaveCount(1);
+  // On a phone the filters fold into the Filters disclosure, as on Activity; `/` opens it and focuses the search.
+  await expect(page.getByRole('button', { name: 'Filters', exact: true })).toHaveAttribute('aria-expanded', 'false');
   await page.keyboard.press('/');
   await expect(search).toBeFocused();
+  await expect(page.getByRole('searchbox')).toHaveCount(1);
   const topicRow = page.locator(`#commit-${topic}`);
   const rows = page.locator('.graph-commit');
   const shown = () => rows.evaluateAll(items => items.map(item => item.id));
@@ -101,7 +103,7 @@ test('Git Graph shows a merged branch and exact CI links alongside the Activity 
   await search.fill('branch work');
   await expect.poll(shown).toEqual([`commit-${topic}`]);
   await search.fill('work José');
-  await expect(page.getByText('No commits match this search.')).toBeVisible();
+  await expect(page.getByText('No commits match these filters.')).toBeVisible();
   await expect(rows).toHaveCount(0);
   await search.fill('Merge graph topic, branch work');
   await expect.poll(shown).toEqual([`commit-${head}`, `commit-${topic}`]);
@@ -126,7 +128,7 @@ test('Git Graph shows a merged branch and exact CI links alongside the Activity 
   await expect(rows).toHaveCount(3);
   await search.fill('Feature | people:Another author');
   await expect(rows).toHaveCount(0);
-  await page.getByRole('button', { name: 'Clear search' }).click();
+  await page.getByRole('button', { name: 'Clear filter' }).click();
   await expect(search).toBeFocused();
   await expect(search).toHaveValue('');
   await expect(rows).toHaveCount(3);
@@ -139,6 +141,53 @@ test('Git Graph shows a merged branch and exact CI links alongside the Activity 
   }
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+  // The Type menu filters by the graph's columns, as Activity's Type menu does, and combines with the search.
+  const typeToggle = page.locator('#graph-type-toggle');
+  await typeToggle.click();
+  for (const name of ['All commits', 'Pull requests', 'CI runs', 'Failed CI runs', 'Tags', 'Branch tips', 'Merge commits'])
+    await expect(page.getByRole('option', { name, exact: true })).toBeVisible();
+  await page.getByRole('option', { name: 'Merge commits', exact: true }).click();
+  await expect.poll(shown).toEqual([`commit-${head}`]);
+  await expect(typeToggle).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Filters · 1', exact: true })).toBeVisible();
+  await search.fill('branch work');
+  await expect(page.getByText('No commits match these filters.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Filters · 2', exact: true })).toBeVisible();
+  await search.fill('');
+  await typeToggle.click();
+  await page.getByRole('option', { name: 'Pull requests', exact: true }).click();
+  await expect.poll(shown).toEqual([`commit-${head}`]);
+  // Invalid search text leaves the Type filter applied.
+  await search.fill(`people:${Array.from({ length: 13 }, (_, i) => `Person ${i}`).join(', ')}`);
+  await expect(page.getByRole('status').filter({ hasText: /Enter up to 12 names and 300 characters in People\..*1 match/s })).toBeVisible();
+  await expect.poll(shown).toEqual([`commit-${head}`]);
+  await search.fill('');
+  // The filters last for the browser session, as Activity's do.
+  await page.reload();
+  await expect(typeToggle).toHaveText(/Pull requests/);
+  await expect.poll(shown).toEqual([`commit-${head}`]);
+  await capture(page, 'git-graph-filters-phone.png');
+  await page.getByRole('button', { name: 'Clear filter' }).click();
+  await expect(typeToggle).toHaveText(/All commits/);
+  await expect(rows).toHaveCount(3);
+  // Folded filters reappear when the screen widens, and the Type menu is not clipped when few commits are shown.
+  await page.getByRole('button', { name: 'Filters', exact: true }).click();
+  await expect(search).toBeHidden();
+  await page.setViewportSize({ width: 1280, height: 844 });
+  await expect(search).toBeVisible();
+  await search.fill('nothing matches this');
+  await expect(page.getByText('No commits match these filters.')).toBeVisible();
+  await typeToggle.click();
+  await page.getByRole('option', { name: 'Merge commits', exact: true }).click();
+  await expect(typeToggle).toHaveText(/Merge commits/);
+  await page.getByRole('button', { name: 'Clear filter' }).click();
+  // Narrowing hides the focused search inside the folded filters; focus moves to the Filters button.
+  await search.focus();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole('button', { name: 'Filters', exact: true })).toBeFocused();
+  await page.getByRole('button', { name: 'Filters', exact: true }).click();
+  await expect(rows).toHaveCount(3);
 
   // A match older than the first page is found without asking for older history.
   for (let i = 0; i < 50; i++) git(local, 'commit', '--allow-empty', '-m', `Later commit ${i}`);
@@ -165,7 +214,7 @@ test('Git Graph shows a merged branch and exact CI links alongside the Activity 
   page.off('request', onRequest);
   assert.deepEqual(searches, []);
   await expect(page.getByRole('button', { name: 'Continue search' })).toBeVisible();
-  await page.getByRole('button', { name: 'Clear search' }).click();
+  await page.getByRole('button', { name: 'Clear filter' }).click();
 
   await page.getByRole('button', { name: 'Load more commits' }).click();
   await expect(rows).toHaveCount(53);
@@ -189,13 +238,13 @@ test('Git Graph shows a merged branch and exact CI links alongside the Activity 
   const unrelated = commit(local, 'local-only.txt', 'Local-only history marker');
   git(local, 'switch', 'main');
   await search.fill('Local-only history marker');
-  await expect(page.getByText('No commits match this search.')).toBeVisible();
+  await expect(page.getByText('No commits match these filters.')).toBeVisible();
   const history = page.getByLabel('History', { exact: true });
   await history.selectOption('local');
   await expect.poll(shown).toEqual([`commit-${unrelated}`]);
   await expect(page.getByRole('status').filter({ hasText: 'Checkout and all local branches' })).toBeVisible();
   await history.selectOption('checkout');
-  await expect(page.getByText('No commits match this search.')).toBeVisible();
+  await expect(page.getByText('No commits match these filters.')).toBeVisible();
   await search.fill('people:Jo Dij');
   await expect.poll(shown).toEqual([`commit-${topic}`]);
 
@@ -228,7 +277,7 @@ test('Git Graph shows a merged branch and exact CI links alongside the Activity 
   await page.getByRole('link', { name: 'Git Graph', exact: true }).click();
   await expect(page.locator('.graph-subject').first()).toHaveText(topicSubject);
   await expect(page.locator('.graph-commit')).toHaveCount(1);
-  await page.getByRole('button', { name: 'Clear search' }).click();
+  await page.getByRole('button', { name: 'Clear filter' }).click();
 
   const checkout = page.locator('.checkout-bar');
   const remoteTip = commit(source, 'graph-remote.txt', 'Graph upstream update');

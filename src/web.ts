@@ -25,6 +25,7 @@ import { createSavedFilterActions } from './ui/saved-filter-actions.ts';
 import { createSavedFilterMenus } from './ui/saved-filters.ts';
 import { createSettingsController } from './ui/settings-controller.ts';
 import { createTypeFilter } from './ui/type-filter.ts';
+import { createToolbarMenu } from './ui/toolbar-menu.ts';
 import { listenForSearchKey } from './ui/search-field.ts';
 import { WIDE_LAYOUT } from './ui/breakpoints.ts';
 import type { Shell } from './ui/shell.ts';
@@ -126,6 +127,13 @@ const view = createBrowserView({
   picker: repositories.picker,
   toolbarMenus: {
     '.type-menu': createTypeFilter(menus),
+    '.graph-type-menu': createToolbarMenu({
+      menus,
+      toggleId: 'graph-type-toggle',
+      panelId: 'graph-type-panel',
+      itemSelector: '[data-graph-type]',
+      choosing: 'one',
+    }),
     '.scope-menu': createRepositoryScope(menus),
     '.saved-filter-menu': savedFilterMenus.list,
     '.saved-filter-actions': savedFilterMenus.commands,
@@ -146,6 +154,7 @@ const graph = createGraphController({
     repositories.closeBranchPicker();
     navigation.invalidate();
   },
+  openMenu: () => ui.openMenu,
 });
 
 /** A check that the page shown now is still the one shown when it was made, on the graph with the same checkout. */
@@ -259,7 +268,7 @@ document.addEventListener('visibilitychange', () => {
 window.matchMedia(WIDE_LAYOUT).addEventListener('change', () => {
   // The filter bar changes layout, so an open toolbar menu closes and focus returns to its toggle. Other pages keep
   // their menus: the Repositories picker stays open and tracked.
-  if (!isActivity(ui.route)) return;
+  if (!isActivity(ui.route) && ui.route !== 'graph') return;
   ui.openMenu = '';
   renderPage();
 });

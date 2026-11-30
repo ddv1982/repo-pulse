@@ -496,6 +496,8 @@ export type GitHistoryPage = GitHistorySnapshot & {
     activity: GitHistoryActivity[];
   }[];
   nextCursor: string | null;
+  /** On the first page: the Type filter values the repository's history can match, in menu order. */
+  filterOptions?: string[];
 };
 
 /** A line the filtered graph draws from a match to an older match; `skipped` when commits between them are hidden. */
@@ -561,7 +563,7 @@ export const ROUTES = {
   'POST /api/repos/:id/checkout': route<CheckoutUpdateResponse, CheckoutRequest>(200),
   'GET /api/repos/:id/graph': route<GitHistoryPage, undefined, 'cursor' | 'scope'>(200),
   'GET /api/repos/:id/graph/snapshot': route<GitHistorySnapshot, undefined, 'scope'>(200),
-  'GET /api/repos/:id/graph/search': route<GitHistorySearch, undefined, 'scope' | 'search' | 'people' | 'limit' | 'snapshot'>(200),
+  'GET /api/repos/:id/graph/search': route<GitHistorySearch, undefined, 'scope' | 'search' | 'people' | 'type' | 'limit' | 'snapshot'>(200),
   'GET /api/repos/:id/pushes/:pushId/commits': route<PushCommitsResponse, undefined, 'skip'>(200),
   'GET /api/repos/:id/prs/:prId/review': route<PrReviewResponse>(200),
   'POST /api/demo/event': route<DemoEventResponse, Record<string, never>>(201),
