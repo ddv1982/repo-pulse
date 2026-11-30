@@ -16,6 +16,7 @@ import { createStore } from '../server/store.ts';
 import { testApp } from './fixtures/app.ts';
 import { keyedFetch, portOf } from './fixtures/access.ts';
 import { parseSearchTerms, peopleNames } from '../src/search-terms.ts';
+import { graphHighlights } from '../src/ui/git-graph-search.ts';
 import { stub } from './fixtures/typed.ts';
 
 test('checkout history preserves Git order and all parents across pages', async t => {
@@ -916,4 +917,67 @@ test('a history change during a larger read that loses message bodies is reporte
   const first = await search(path, 'main', query, searchOptions);
   assert.equal(first.searched, 4000);
   await assert.rejects(search(path, 'main', query, searchOptions), { code: 'GRAPH_CHANGED' });
+});
+
+test('a plain search of two or more words finds authors by word starts, the same people on Git Graph and Activity', async t => {
+  const { local } = checkoutFixture(t);
+  const authors = ['Ada Voorbeeld', 'Joost de Proef', 'José van Dijk', 'Jo Dij', 'Fixel Loginov', 'Ali Veli'];
+  for (const name of authors) git(local, 'commit', '--allow-empty', `--author=${name} <test@example.test>`, '-m', `Work by ${name}`);
+  // A subject holding the same words: only a name matches by word starts, so this commit stays out.
+  git(local, 'commit', '--allow-empty', '--author=Chris <test@example.test>', '-m', 'joost x proef');
+  const search = createHistorySearch(runGit);
+  const graph = async (text: string) => {
+    const found = await search(local, 'main', { needles: parseSearchTerms(text), names: [] }, searchOptions);
+    return found.commits.map(commit => commit.author).sort();
+  };
+  const store = createStore();
+  t.after(() => store.close());
+  store.saveRepo(stub<Repository>({ id: 'repo', name: 'Repo' }));
+  store.insertEvents(
+    [...authors, 'Chris'].map(actor => ({
+      id: actor,
+      repoId: 'repo',
+      kind: 'push' as const,
+      title: actor === 'Chris' ? 'joost x proef' : `Work by ${actor}`,
+      summary: '',
+      branch: 'main',
+      actor,
+      time: '2026-11-17T10:00:00Z',
+      observedAt: '2026-11-17T10:00:00Z',
+    })),
+  );
+  const activity = (text: string) =>
+    store
+      .queryActivity({ search: text })
+      .items.flatMap(item => item.eventIds)
+      .sort();
+  for (const [text, people] of [
+    ['ada voorbeeld, joost proef', ['Ada Voorbeeld', 'Joost de Proef']],
+    ['jo dij', ['Jo Dij', 'José van Dijk']],
+    ['jose dijk', ['José van Dijk']],
+    ['j proef', ['Joost de Proef']],
+    ['proef joost', []],
+    // Word starts can match a name by chance; that only adds results, and the author marks show why.
+    ['fix login', ['Fixel Loginov']],
+    ['dijk', ['José van Dijk']],
+  ] as const) {
+    assert.deepEqual(await graph(text), people, `Git Graph: ${text}`);
+    assert.deepEqual(activity(text), people, `Activity: ${text}`);
+  }
+});
+
+test('a search term that matches an author by word starts marks those words', () => {
+  const commit = { id: 'a'.repeat(40), subject: 'Work', author: 'Joost de Proef', authorEmail: 'd@example.test', body: '', refs: [] };
+  const marks = (needle: string) => graphHighlights(stub<GitHistoryPage['commits'][number]>(commit), [needle], []).get('author');
+  assert.deepEqual(marks('joost proef'), [
+    [0, 5],
+    [9, 14],
+  ]);
+  assert.deepEqual(marks('Joo Pro'), [
+    [0, 3],
+    [9, 12],
+  ]);
+  assert.equal(marks('proef joost'), undefined);
+  // Without a space a term is only ever found as one piece of text, so nothing else is marked.
+  assert.equal(marks('joost-proef'), undefined);
 });

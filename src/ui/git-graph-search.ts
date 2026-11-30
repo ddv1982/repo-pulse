@@ -32,6 +32,8 @@ function substring(value: string, needle: string, folded: string): Range | undef
 function nameRanges(name: string, term: string): Range[] {
   const match = substring(name, term, foldSearchText(term));
   if (match) return [match];
+  // As the search does, only a term with a space matches a name by word starts.
+  if (!/\s/u.test(term)) return [];
   const words = term.match(/[\p{L}\p{M}\p{N}]+/gu);
   if (!words || words.length < 2) return [];
   const ranges: Range[] = [];
@@ -80,8 +82,12 @@ export function graphHighlights(commit: GitHistoryPage['commits'][number], needl
   for (const needle of needles) {
     const folded = foldSearchText(needle);
     for (const [field, value] of fields) {
-      const range = substring(value, needle, folded);
-      if (range) add(hits, field, [range]);
+      // The author also matches a term of two or more words by word starts, as People does.
+      if (field === 'author') add(hits, field, nameRanges(value, needle));
+      else {
+        const range = substring(value, needle, folded);
+        if (range) add(hits, field, [range]);
+      }
     }
   }
   add(

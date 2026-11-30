@@ -4,7 +4,7 @@
 // may match; People matches author names.
 import type { GitRunner } from './git.ts';
 import type { GitGraphScope, GitHistorySearch, GraphLink, GraphRef } from '../src/contract.ts';
-import { foldSearchText, matchesPersonName } from '../src/search-terms.ts';
+import { foldSearchText, matchesPersonName, nameTerms } from '../src/search-terms.ts';
 import { conflict } from './errors.ts';
 import { gitHistorySnapshot, labelCommit, readCommits, readGraphContext, type GraphCommit, type SwitchableRefs } from './git-history.ts';
 
@@ -50,10 +50,28 @@ function matchesType(commit: Entry, type: string, linked: GraphQuery['linked']) 
   return linked?.get(commit.id)?.has(type) ?? false;
 }
 
-export function matchesGraphQuery(commit: Entry, { needles, names, type, linked }: GraphQuery) {
-  if (type && !matchesType(commit, type, linked)) return false;
-  if (names.length && !matchesPersonName(commit.author, names)) return false;
-  return !needles.length || needles.some(needle => commit.lower.includes(needle) || commit.folded.includes(foldSearchText(needle)));
+/**
+ * Whether a commit matches a search: any text term within its text, or a term of two or more words in its author's
+ * name by word starts, as People does; the People names in its author; and the Type. Prepared once per search, it
+ * remembers each author's answer, since one author writes many commits.
+ */
+export function graphMatcher({ needles, names, type, linked }: GraphQuery) {
+  const folded = needles.map(foldSearchText);
+  const byName = nameTerms(needles);
+  const people = new Map<string, boolean>();
+  const named = new Map<string, boolean>();
+  const author = (cache: Map<string, boolean>, name: string, terms: string[]) => {
+    let found = cache.get(name);
+    if (found === undefined) cache.set(name, (found = matchesPersonName(name, terms)));
+    return found;
+  };
+  return (commit: Entry) => {
+    if (type && !matchesType(commit, type, linked)) return false;
+    if (names.length && !author(people, commit.author, names)) return false;
+    if (!needles.length || needles.some((needle, i) => commit.lower.includes(needle) || commit.folded.includes(folded[i] ?? needle)))
+      return true;
+    return byName.length > 0 && author(named, commit.author, byName);
+  };
 }
 
 /** The most dashed lines one match draws; after redundant lines are removed, more is rare and would not read well. */
@@ -168,6 +186,7 @@ export function createHistorySearch(run: GitRunner) {
     if (snapshot && snapshot !== summary.snapshot) {
       throw conflict('Git references changed. Search again to see the current history.', 'GRAPH_CHANGED');
     }
+    const matches = graphMatcher(query);
     const index = indexFor(`${scope}\0${path}`, summary.snapshot);
     // Time spent waiting for another request's reading counts toward this request's budget.
     const deadline = Date.now() + READ_BUDGET_MS;
@@ -175,7 +194,7 @@ export function createHistorySearch(run: GitRunner) {
       // A request whose client left while it waited its turn reads nothing.
       signal?.throwIfAborted();
       let found = 0;
-      for (const commit of index.commits) if (matchesGraphQuery(commit, query)) found++;
+      for (const commit of index.commits) if (matches(commit)) found++;
       // What this request reads joins the index only after the history is confirmed unchanged, so a fetch that deepens a
       // shallow checkout during the read cannot leave commits from two histories in one index.
       const staged: Entry[] = [];
@@ -201,7 +220,7 @@ export function createHistorySearch(run: GitRunner) {
         for (const commit of commits) {
           const item = entry(commit, labels.get(commit.id) ?? []);
           staged.push(item);
-          if (matchesGraphQuery(item, query)) found++;
+          if (matches(item)) found++;
         }
         if (!more) complete = true;
       }
@@ -223,7 +242,7 @@ export function createHistorySearch(run: GitRunner) {
     index.busy = work.catch(() => {});
     await work;
 
-    const matching = index.commits.filter(commit => matchesGraphQuery(commit, query));
+    const matching = index.commits.filter(matches);
     const shown = matching.slice(0, limit);
     const links = graphLinks(index.commits, new Set(matching.map(commit => commit.id)));
     const capped = !index.complete && index.commits.length >= SEARCH_COMMIT_LIMIT;
