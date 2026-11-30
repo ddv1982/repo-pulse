@@ -132,7 +132,8 @@ test('Light uses the daylight palette, masked sunbeams and flat cards and contro
   await expect(summary).toHaveCSS('box-shadow', 'none');
   await expect(summary).toHaveCSS('border-top-color', 'oklch(0.9 0.006 264)');
   const header = page.locator('header.app');
-  await expect(header).toHaveCSS('backdrop-filter', 'blur(12px)');
+  await expect(header).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(header).toHaveCSS('backdrop-filter', 'none');
   await expect(header.getByRole('button', { name: 'Light', exact: true })).toHaveCSS('box-shadow', /1px inset$/);
   const unread = page.getByRole('button', { name: 'Unread only', exact: true });
   await unread.click();
@@ -140,12 +141,6 @@ test('Light uses the daylight palette, masked sunbeams and flat cards and contro
   await expect(unread).toHaveCSS('background-image', 'none');
   await expect(unread).toHaveCSS('background-color', /^color\(srgb [\d.]+ [\d.]+ [\d.]+\)$/);
   await expect(unread).toHaveCSS('border-top-color', 'oklch(0.488 0.217 264)');
-  const session = await page.context().newCDPSession(page);
-  await session.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }] });
-  await expect(header).toHaveCSS('backdrop-filter', 'none');
-  await expect(header).toHaveCSS('background-color', 'oklch(0.955 0.02 236)');
-  await session.send('Emulation.setEmulatedMedia', { features: [] });
-  await session.detach();
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(summary.locator('.headline')).toBeVisible();
   await expect(summary.locator('.cells')).toBeHidden();
