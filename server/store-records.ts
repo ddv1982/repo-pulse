@@ -12,7 +12,7 @@
 import { fields, is, isRecord, list, type Check } from './azure-records.ts';
 
 import { AZURE_STREAMS, HISTORY_IMPORT_STREAMS } from '../src/contract.ts';
-import type { Repository, StoredEvent, StreamState, HistoryImportJob, SavedActivityFilter } from '../src/contract.ts';
+import type { Repository, StoredEvent, StreamState, HistoryImportJob, SavedActivityFilter, SavedGraphFilter } from '../src/contract.ts';
 import { ACTIVITY_KINDS } from '../src/activity.ts';
 import type { ForkJob, RewriteJob } from './jobs.ts';
 import type { Followup } from './checkout-branches.ts';
@@ -38,6 +38,7 @@ export type Settings = {
   demoSeeded: boolean;
   demoCounter: number;
   savedActivityFilters: SavedActivityFilter[];
+  savedGraphFilters: SavedGraphFilter[];
   [key: `baseline:${string}`]: string;
   [key: `checkout-followup:${string}`]: Followup;
   [key: `checkout:${string}`]: Observation;
@@ -315,6 +316,17 @@ const savedFilter = fields({
     view: oneOf('new', 'all'),
   }),
 });
+const savedGraphFilter = fields({
+  id: string,
+  name: string,
+  filters: fields({
+    search: string,
+    people: string,
+    type: string,
+    scope: oneOf('checkout', 'local'),
+    repoId: nullable(string),
+  }),
+});
 /** Automatic checks run unless a person turned them off; a database without the setting has them on. */
 export function refreshEnabled(store: { getSetting: <K extends AppSettingKey, F>(key: K, fallback: F) => Settings[K] | F }) {
   return store.getSetting('refreshEnabled', true) !== false;
@@ -329,6 +341,7 @@ const settingChecks: Record<AppSettingKey, Check> = {
   demoSeeded: boolean,
   demoCounter: finite,
   savedActivityFilters: list(savedFilter),
+  savedGraphFilters: list(savedGraphFilter),
 };
 /** The check for a setting's value, by its key or the pattern its key matches. */
 const isAppSettingKey = (key: string): key is AppSettingKey => Object.hasOwn(settingChecks, key);

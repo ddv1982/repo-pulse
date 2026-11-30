@@ -635,6 +635,32 @@ test('saved Activity filters validate inputs and preserve an explicit empty scop
   assert.deepEqual((await (await fetch(url + '/api/state')).json()).savedFilters, []);
 });
 
+test('saved Git Graph filters validate inputs and are listed apart from Activity filters', async t => {
+  const { url, mutate } = await fixture(t);
+  const path = '/api/graph-filters';
+  const filters = { search: 'login', people: 'Jo Dij', type: 'status:failed', scope: 'local', repoId: 'orders' };
+  for (const invalid of [
+    { type: 'unknown' },
+    { scope: 'remote' },
+    { people: 'a'.repeat(301) },
+    { repoId: '' },
+    { search: 'x'.repeat(301) },
+  ])
+    assert.equal((await mutate(path, { name: 'Invalid', filters: { ...filters, ...invalid } })).status, 400, JSON.stringify(invalid));
+  const created = await mutate(path, { name: ' Failures ', filters });
+  assert.equal(created.status, 201);
+  const preset = await created.json();
+  assert.deepEqual([preset.name, preset.filters], ['Failures', filters]);
+  const state = await (await fetch(url + '/api/state')).json();
+  assert.deepEqual([state.savedGraphFilters, state.savedFilters], [[preset], []]);
+  const renamed = await mutate(path + '/' + preset.id, { name: 'CI failures' }, { method: 'PATCH' });
+  assert.equal((await renamed.json()).name, 'CI failures');
+  assert.equal((await mutate(path + '/' + preset.id, { filters: { ...filters, repoId: null } }, { method: 'PATCH' })).status, 200);
+  assert.equal((await (await fetch(url + '/api/state')).json()).savedGraphFilters[0].filters.repoId, null);
+  assert.equal((await fetch(url + path + '/' + preset.id, { method: 'DELETE' })).status, 200);
+  assert.deepEqual((await (await fetch(url + '/api/state')).json()).savedGraphFilters, []);
+});
+
 test('the unread lookup honours a page snapshot and rejects an invalid one', async t => {
   const { url, store } = await fixture(t);
   const page = await (await fetch(`${url}/api/activity?view=new`)).json();

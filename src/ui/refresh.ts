@@ -47,7 +47,7 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
  */
 export function readState(value: unknown): StateResponse {
   if (!isObject(value)) throw new Error('Local state is unreadable.');
-  const { repos, streams, diagnostics, jobs, activityRevision, savedFilters, settings, syncStatus, demo } = value;
+  const { repos, streams, diagnostics, jobs, activityRevision, savedFilters, savedGraphFilters, settings, syncStatus, demo } = value;
   if (!Array.isArray(repos) || repos.some(repo => !isObject(repo) || typeof repo.id !== 'string'))
     throw new Error('Local repository data is unreadable.');
   if (typeof activityRevision !== 'string') throw new Error('The local Activity revision is unreadable.');
@@ -55,6 +55,7 @@ export function readState(value: unknown): StateResponse {
     !Array.isArray(streams) ||
     !Array.isArray(jobs) ||
     !Array.isArray(savedFilters) ||
+    !Array.isArray(savedGraphFilters) ||
     !isObject(diagnostics) ||
     !isObject(diagnostics.sync) ||
     !isObject(settings) ||
@@ -91,7 +92,7 @@ export function createRefreshController({
   request: typeof import('../api.ts').request;
   getView: () => View;
   /** Brings the navigation state in line with each state answer as it arrives: the repository scope and the saved filter. */
-  reconcile: (next: Pick<PageState, 'allRepos' | 'savedFilters'>) => void;
+  reconcile: (next: Pick<PageState, 'allRepos' | 'savedFilters' | 'savedGraphFilters'>) => void;
   onUpdate: (event: { metadata: string; force: boolean }) => void;
   onError: (error: Error, force: boolean) => void;
 }) {
@@ -105,6 +106,7 @@ export function createRefreshController({
     jobs: [],
     activityRevision: '',
     savedFilters: [],
+    savedGraphFilters: [],
     settings: { refreshEnabled: true, refreshResumedAt: null },
     diagnostics: {},
     syncStatus: noSyncStatus,

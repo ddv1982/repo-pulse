@@ -11,6 +11,7 @@ const state = (fields: Record<string, unknown>) => ({
   jobs: [],
   activityRevision: '1',
   savedFilters: [],
+  savedGraphFilters: [],
   settings: { refreshEnabled: true, refreshResumedAt: null },
   syncStatus: { overall: { state: 'empty' }, repos: {} },
   demo: false,
