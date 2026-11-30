@@ -154,15 +154,16 @@ export function createGitGraph({ read, find, render }: Options) {
      * The checkout's history is now at `latest`: the search results and the unfiltered history behind them are each
      * stale if they came from another snapshot.
      */
-    markOutdated(latest: string) {
+    markOutdated(latest: string, checked: { found: string | undefined; page: string | undefined }) {
       const { found } = state;
       let marked = false;
-      if (found?.result && found.result.snapshot !== latest && !found.changed) {
+      // Only views still showing what the check compared: a view that reloaded meanwhile is checked next time.
+      if (found?.result && found.result.snapshot === checked.found && found.result.snapshot !== latest && !found.changed) {
         finding?.abort();
         state = { ...state, found: { ...found, searching: false, changed: true } };
         marked = true;
       }
-      if (state.page && state.page.snapshot !== latest && !state.changed) {
+      if (state.page && state.page.snapshot === checked.page && state.page.snapshot !== latest && !state.changed) {
         reading?.abort();
         state = { ...state, loading: false, changed: true, error: '' };
         marked = true;
@@ -335,6 +336,7 @@ export function createGraphController({
     }
     if (!shown || (!mutated && probing?.repoId === repoId && probing.snapshot === shown)) return;
     const current = { repoId, snapshot: shown };
+    const checked = { found: history.state.found?.result?.snapshot, page: history.state.page?.snapshot };
     probing = current;
     let latest: string | undefined;
     try {
@@ -350,11 +352,11 @@ export function createGraphController({
     if (latest === undefined || !isActive() || history.state.repoId !== repoId || history.snapshot !== current.snapshot) return;
     if (latest === current.snapshot) {
       // The shown commits are current; the history behind a search may still be older.
-      if (!mutated) history.markOutdated(latest);
+      if (!mutated) history.markOutdated(latest, checked);
     } else if (mutated) {
       reloadHistory();
     } else {
-      history.markOutdated(latest);
+      history.markOutdated(latest, checked);
       readCheckout();
     }
   }
