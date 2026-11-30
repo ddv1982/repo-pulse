@@ -884,7 +884,7 @@ test('a history change during a larger read that loses message bodies is reporte
     if (args[0] !== 'log' || !args.some(arg => arg.endsWith('%x00%b'))) return output;
     reads++;
     // The second read uses up the first request's time, so the next request starts with the read of 4,000.
-    if (reads === 2) await new Promise(resolve => setTimeout(resolve, 1100));
+    if (reads === 2) t.mock.timers.tick(1100);
     if (args.includes('--max-count=4001') && reads === 3) {
       // The branch moves while that read runs, and the read outlasts its request's time.
       const tree = git(path, 'rev-parse', 'main^{tree}');
@@ -902,13 +902,15 @@ test('a history change during a larger read that loses message bodies is reporte
         'Moved',
       );
       git(path, 'update-ref', 'refs/heads/main', next);
-      await new Promise(resolve => setTimeout(resolve, 1100));
+      t.mock.timers.tick(1100);
     }
     const padded = output.split('\0Long\0').join(`\0Long\0${pad}`);
     if (padded.length > (options?.maxBuffer ?? Infinity))
       throw Object.assign(new Error('maxBuffer exceeded'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' });
     return padded;
   };
+  // The clock moves only where the test says, so a slow machine cannot end a request early.
+  t.mock.timers.enable({ apis: ['Date'], now: 1_700_000_000_000 });
   const search = createHistorySearch(run);
   const query = { needles: parseSearchTerms('nothing matches'), names: [] };
   const first = await search(path, 'main', query, searchOptions);
