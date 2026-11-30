@@ -6,7 +6,7 @@ import { fakeRequest, present } from './fixtures/typed.ts';
 import { layoutGitGraph } from '../src/git-graph.ts';
 import { createCheckoutGit } from '../server/checkout-git.ts';
 import { runGit } from '../server/git.ts';
-import { withCommitActivity } from '../server/git-history.ts';
+import { withCommitActivity, type GraphCommit } from '../server/git-history.ts';
 import type { ActivityEvent } from '../src/activity.ts';
 import { createGitGraph, createGraphController } from '../src/ui/git-graph.ts';
 import type { GitHistoryPage, GitHistorySearch, Repository } from '../src/contract.ts';
@@ -217,12 +217,32 @@ test('search lines connect each match to its nearest matching ancestors across h
     ],
     new Set(['top', 'main', 'base']),
   );
-  assert.deepEqual(links.get('top'), [
-    { id: 'main', skipped: true },
-    { id: 'base', skipped: true },
-  ]);
+  // The topic reaches base too, but main already leads there, so top draws one line.
+  assert.deepEqual(links.get('top'), [{ id: 'main', skipped: true }]);
   assert.deepEqual(links.get('main'), [{ id: 'base', skipped: false }]);
   assert.deepEqual(links.get('base'), [{ id: 'unread', skipped: false }]);
+  // A parent that is shown keeps its solid line even when another parent's line also leads to it.
+  const direct = graphLinks(
+    [
+      { id: 'merge', parents: ['main', 'base'], author: '', subject: '' },
+      { id: 'main', parents: ['base'], author: '', subject: '' },
+      { id: 'base', parents: [], author: '', subject: '' },
+    ],
+    new Set(['merge', 'main', 'base']),
+  );
+  assert.deepEqual(direct.get('merge'), [
+    { id: 'main', skipped: false },
+    { id: 'base', skipped: false },
+  ]);
+  // A parent beyond the commits read so far gives way to a read one, so the merge keeps one lane.
+  const edge = graphLinks(
+    [
+      { id: 'merge', parents: ['main', 'unread'], author: '', subject: '' },
+      { id: 'main', parents: [], author: '', subject: '' },
+    ],
+    new Set(['merge', 'main']),
+  );
+  assert.deepEqual(edge.get('merge'), [{ id: 'main', skipped: false }]);
   const parents = ['p1', 'p2', 'p3', 'p4', 'p5'];
   const wide = graphLinks(
     [
@@ -234,8 +254,8 @@ test('search lines connect each match to its nearest matching ancestors across h
   );
   assert.deepEqual(
     wide.get('top')?.map(link => link.id),
-    parents,
-    'a hidden merge passes on every matching parent',
+    parents.slice(0, 4),
+    'a hidden merge passes on its independent matching parents, up to the cap',
   );
   // Hidden merges over a long history pass their matches on without copying or rescanning them.
   const merges = Array.from({ length: 20_000 }, (_, i) => ({
@@ -247,11 +267,32 @@ test('search lines connect each match to its nearest matching ancestors across h
   const started = performance.now();
   const many = graphLinks(merges, new Set(['m0', 'm19999']));
   assert.ok(performance.now() - started < 1000, 'link calculation stays fast');
-  assert.deepEqual(many.get('m0'), [
-    { id: 'm19999', skipped: true },
-    // The last merge's second parent is beyond the commits read so far.
-    { id: 'm20000', skipped: true },
-  ]);
+  // The last merge's second parent is beyond the commits read so far; a line to a read match replaces it.
+  assert.deepEqual(many.get('m0'), [{ id: 'm19999', skipped: true }]);
+  // Parents beyond the commits read so far give way to a read match, however many come first.
+  const unread = Array.from({ length: 20 }, (_, i) => `u${i}`);
+  const late = graphLinks(
+    [
+      { id: 'top', parents: ['octopus'], author: '', subject: '' },
+      { id: 'octopus', parents: [...unread, 'read'], author: '', subject: '' },
+      { id: 'read', parents: [], author: '', subject: '' },
+    ],
+    new Set(['top', 'read']),
+  );
+  assert.deepEqual(late.get('top'), [{ id: 'read', skipped: true }]);
+  // A hidden merge with thousands of matching parents compares only the first few.
+  const crowd = Array.from({ length: 10_000 }, (_, i) => `c${i}`);
+  const crowdStarted = performance.now();
+  const crowded = graphLinks(
+    [
+      { id: 'top', parents: ['octopus'], author: '', subject: '' },
+      { id: 'octopus', parents: crowd, author: '', subject: '' },
+      ...crowd.map(id => ({ id, parents: [], author: '', subject: '' })),
+    ],
+    new Set(['top', ...crowd]),
+  );
+  assert.ok(performance.now() - crowdStarted < 1000, 'a crowded merge stays fast');
+  assert.equal(crowded.get('top')?.length, 4);
   // The cap on lines through hidden commits never drops a line to a parent that is shown.
   const tips = Array.from({ length: 40 }, (_, i) => `t${i}`);
   const capped = graphLinks(
@@ -267,7 +308,7 @@ test('search lines connect each match to its nearest matching ancestors across h
     capped.get('merge')?.find(link => link.id === 'direct'),
     { id: 'direct', skipped: false },
   );
-  assert.equal(capped.get('merge')?.filter(link => link.skipped).length, 32);
+  assert.equal(capped.get('merge')?.filter(link => link.skipped).length, 4);
   // A match reached both ways is drawn solid and leaves its dashed slot to another line.
   const overlap = graphLinks(
     [
@@ -283,8 +324,7 @@ test('search lines connect each match to its nearest matching ancestors across h
     overlap.get('merge')?.find(link => link.id === 't0'),
     { id: 't0', skipped: false },
   );
-  // The hub passes on its first 32 matches; t0 among them is solid, so the side branch's match takes the free slot.
-  assert.equal(overlap.get('merge')?.filter(link => link.skipped).length, 32);
+  assert.equal(overlap.get('merge')?.filter(link => link.skipped).length, 4);
   assert.ok(overlap.get('merge')?.some(link => link.id === 'extra'));
   // A dashed line to an ancestor that a solid lane already leads to keeps its own dashed lane.
   const shared = layoutGitGraph([
@@ -313,6 +353,38 @@ test('search lines connect each match to its nearest matching ancestors across h
     rows[1]?.through.map(edge => edge.dashed),
     [true],
   );
+});
+
+test('a search for the person who merges most pull requests draws one lane, not a line per older merge', () => {
+  // Newest first: each mainline merge joins a feature branch that forked several merges back; some feature branches
+  // merged the mainline into themselves, and every third mainline merge is by someone else.
+  const commits: GraphCommit[] = [];
+  const merger = (i: number) => (i % 3 ? 'Ada Voorbeeld' : 'Someone Else');
+  for (let i = 120; i >= 1; i--) {
+    const fork = `M${Math.max(0, i - 1 - (i % 6))}`;
+    const back = i % 4 === 0;
+    commits.push({ id: `M${i}`, parents: [`M${i - 1}`, back ? `B${i}` : `F${i}`], author: merger(i), subject: '' });
+    if (back) commits.push({ id: `B${i}`, parents: [`F${i}`, `M${Math.max(0, i - 2)}`], author: 'Dev', subject: '' });
+    commits.push({ id: `F${i}`, parents: [fork], author: 'Dev', subject: '' });
+  }
+  commits.push({ id: 'M0', parents: [], author: 'Dev', subject: '' });
+  // The list is already in graph order: every child comes before its parents.
+  const matches = new Set(commits.filter(commit => commit.author === 'Ada Voorbeeld').map(commit => commit.id));
+  const links = graphLinks(commits, matches);
+  const shown = commits.filter(commit => matches.has(commit.id));
+  // Each match draws one line, to the next match down; the oldest has no older match to reach.
+  assert.deepEqual(
+    shown.map(commit => links.get(commit.id)?.map(link => link.id)),
+    shown.map((_, i) => (shown[i + 1] ? [shown[i + 1]?.id] : [])),
+  );
+  const layout = layoutGitGraph(
+    shown.map(commit => ({
+      id: commit.id,
+      parents: (links.get(commit.id) ?? []).map(link => link.id),
+      skipped: (links.get(commit.id) ?? []).map(link => link.skipped),
+    })),
+  );
+  assert.equal(layout.width, 1);
 });
 
 test('a graph search asks again while history remains, and stopping it ignores the late answer', async () => {
