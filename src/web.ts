@@ -39,6 +39,7 @@ const groups = createGroupState();
 const connection = createConnectionController({
   request,
   render() {
+    view.renderHeader(refresh.state, ui);
     if (ui.route === 'settings') renderPage();
     renderConnectionStatus(connection.state);
   },
@@ -56,6 +57,7 @@ const refresh = createRefreshController({
     if (ui.savedFilterId && !next.savedFilters.some(filter => filter.id === ui.savedFilterId)) ui.savedFilterId = '';
   },
   onUpdate({ metadata, force }) {
+    if (!refresh.state.demo) void connection.check();
     const { activity, detail } = refresh.state;
     // The answer can change which repository the graph shows; its history loads before any render, checkout read or
     // probe, even when a focused control holds off the full render. A changed repository renders the graph regardless.
@@ -180,7 +182,7 @@ function renderPage() {
 function render() {
   view.render(refresh.state, ui, renderOptions());
   detail.revealRelatedCi();
-  if (ui.route === 'repositories') void connection.check();
+  if (ui.route === 'repositories' && refresh.state.demo) void connection.check();
 }
 
 function refreshTarget(force: boolean) {

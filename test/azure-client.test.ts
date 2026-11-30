@@ -189,10 +189,25 @@ test('connection detection reuses local CLI sign-in without acquiring credential
   assert.equal(JSON.stringify(status).includes('must-not-return'), false);
   assert.deepEqual(
     calls.map(args => args.slice(0, 2).join(' ')),
-    ['version', 'extension show', 'account show'],
+    ['version', 'account show', 'extension show'],
   );
   await client.checkConnection();
-  assert.equal(calls.length, 3, 'local detection is cached');
+  assert.deepEqual(calls.slice(3), [['account', 'show']], 'a recheck reads the current account while reusing setup checks');
+});
+
+test('missing DevOps extension preserves the detected Azure CLI account', async () => {
+  const client = createAzureClient({
+    cli: fakeCli(async args => {
+      if (args[0] === 'version') return { 'azure-cli': '2.93.0' };
+      if (args[0] === 'account') return { user: { name: 'existing@example.test' } };
+      throw Object.assign(new Error('Azure DevOps extension missing'), { code: 'CLI_SETUP' });
+    }),
+  });
+  const status = await client.checkConnection();
+  assert.equal(status.available, false);
+  assert.equal(status.code, 'CLI_SETUP');
+  assert.equal(status.signedIn, true);
+  assert.deepEqual(status.account, { name: 'existing@example.test' });
 });
 
 test('a missing account-show context does not reject existing DevOps CLI credentials', async () => {
