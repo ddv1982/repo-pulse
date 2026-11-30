@@ -88,64 +88,48 @@ test('Git Graph shows a merged branch and exact CI links alongside the Activity 
   await expect(page.getByRole('searchbox')).toHaveCount(1);
   await page.keyboard.press('/');
   await expect(search).toBeFocused();
-  const mergeEdges = page.locator(`#commit-${head} .graph-rail path`);
-  const paths = await mergeEdges.evaluateAll(edges => edges.map(edge => edge.getAttribute('d')));
-  await search.fill('Feature | people:Jo Dij');
-  await expect(page.locator('.graph-match')).toHaveCount(1);
-  await expect(page.locator('.graph-match')).toHaveAttribute('id', `commit-${topic}`);
-  await expect(search).toBeFocused();
-  assert.deepEqual(await mergeEdges.evaluateAll(edges => edges.map(edge => edge.getAttribute('d'))), paths);
   const topicRow = page.locator(`#commit-${topic}`);
-  for (const query of ['branch Andre', 'work José', 'Jo Dij', 'Feature|  people: Jo Dij']) {
-    await search.fill(query);
-    await expect(page.locator('.graph-match')).toHaveAttribute('id', `commit-${topic}`);
-  }
-  await search.fill('"branch Andre"');
-  await expect(page.getByText('No matches', { exact: false })).toBeVisible();
-  await search.fill('Jo ++ Dij');
-  await expect(page.locator('.graph-match')).toHaveCount(0);
-  await search.fill('"journal, checksum"');
-  await expect(topicRow.locator('.graph-match-detail mark')).toHaveText('journal, checksum');
+  const rows = page.locator('.graph-commit');
+  const shown = () => rows.evaluateAll(items => items.map(item => item.id));
+
+  // A search shows only the matching commits, with Activity's rules: People matches author names by word prefixes.
+  await search.fill('Feature | people:Jo Dij');
+  await expect.poll(shown).toEqual([`commit-${topic}`]);
+  await expect(topicRow.locator('.graph-author mark')).toHaveText(['Jo', 'Dij']);
+  await expect(search).toBeFocused();
+  // Spaces belong to the term; commas separate terms, any of which may match.
+  await search.fill('branch work');
+  await expect.poll(shown).toEqual([`commit-${topic}`]);
+  await search.fill('work José');
+  await expect(page.getByText('No commits match this search.')).toBeVisible();
+  await expect(rows).toHaveCount(0);
+  await search.fill('Merge graph topic, branch work');
+  await expect.poll(shown).toEqual([`commit-${head}`, `commit-${topic}`]);
+  await expect(page.locator(`#commit-${head} .graph-subject mark`)).toHaveText('Merge graph topic');
+  await search.fill('journal, checksum');
+  await expect(topicRow.locator('.graph-match-detail mark')).toHaveText(['journal', 'checksum']);
   await expect(topicRow.locator('.graph-match-detail')).toContainText('<diagnostic>');
   await expect(topicRow.locator('.graph-match-detail diagnostic')).toHaveCount(0);
+  // Quoting the whole search keeps a literal people: marker searchable, as in Activity.
   await search.fill('"people:platform"');
   await expect(topicRow.locator('.graph-match-detail mark')).toHaveText('people:platform');
-  await search.fill('Feature | people:jose@example.test');
+  await search.fill('jose@example.test');
   await expect(topicRow.locator('.graph-match-detail mark')).toHaveText('jose@example.test');
-  await search.fill('Feature | people:Jo Dij');
-  await expect(topicRow.locator('.graph-author mark')).toHaveText(['Jo', 'Dij']);
-  await search.press('Enter');
-  await expect(topicRow).toHaveClass(/graph-match-current/);
-  await expect(search).toBeFocused();
-  await search.fill('Feature | people:Another author');
-  await expect(page.locator('.graph-match')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Clear search' }).click();
-  await expect(search).toHaveValue('');
-  for (const query of [topic.slice(0, 9), '\u0301 Lane']) {
+  for (const query of [topic.slice(0, 9), topic.slice(-12), '\u0301 Lane']) {
     await search.fill(query);
-    await expect(page.locator('.graph-match')).toHaveAttribute('id', `commit-${topic}`);
+    await expect.poll(shown).toEqual([`commit-${topic}`]);
   }
-  await search.fill(topic.slice(-12));
-  await expect(page.locator('.graph-match')).toHaveCount(0);
-  for (const query of [longRef, 'HEAD']) {
-    await search.fill(query);
-    await expect(page.locator('.graph-match')).toHaveAttribute('id', `commit-${head}`);
-  }
+  await search.fill(longRef);
+  await expect.poll(shown).toEqual([`commit-${head}`]);
   await search.fill(`people:${Array.from({ length: 13 }, (_, i) => `Person ${i}`).join(', ')}`);
   await expect(page.getByText('Enter up to 12 names and 300 characters in People.')).toBeVisible();
-  await expect(page.locator('.graph-commit')).toHaveCount(3);
-  await search.fill('Merge graph topic, Feature branch work');
-  await search.press('Shift+Enter');
-  await expect(page.getByText('Match 2 of 2', { exact: false })).toBeVisible();
-  await search.press('Enter');
-  await expect(page.getByText('Match 1 of 2', { exact: false })).toBeVisible();
-  await page.getByRole('button', { name: 'Next match' }).click();
-  await expect(page.getByText('Match 2 of 2', { exact: false })).toBeVisible();
-  await page.getByRole('button', { name: 'Previous match' }).click();
-  await expect(page.getByText('Match 1 of 2', { exact: false })).toBeVisible();
+  await expect(rows).toHaveCount(3);
+  await search.fill('Feature | people:Another author');
+  await expect(rows).toHaveCount(0);
   await page.getByRole('button', { name: 'Clear search' }).click();
   await expect(search).toBeFocused();
   await expect(search).toHaveValue('');
+  await expect(rows).toHaveCount(3);
   for (const width of [390, 1280]) {
     await page.setViewportSize({ width, height: 844 });
     const graph = page.locator('.graph-commits');
@@ -156,13 +140,22 @@ test('Git Graph shows a merged branch and exact CI links alongside the Activity 
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 
+  // A match older than the first page is found without asking for older history.
   for (let i = 0; i < 50; i++) git(local, 'commit', '--allow-empty', '-m', `Later commit ${i}`);
   await search.fill('people:Jo Dij');
   await page.getByRole('button', { name: 'Reload graph' }).click();
-  await expect(page.getByRole('status').filter({ hasText: /No matches.*50 commits searched.*Older commits not searched/s })).toBeVisible();
-  await page.getByRole('button', { name: 'Search older history' }).click();
-  await expect(page.getByRole('status').filter({ hasText: /1 match.*53 commits searched/s })).toBeVisible();
-  await expect(search).toBeFocused();
+  await expect(page.getByRole('status').filter({ hasText: /1 match.*53 commits searched.*End of available history/s })).toBeVisible();
+  await expect.poll(shown).toEqual([`commit-${topic}`]);
+  // Lines that pass hidden commits are dashed, and the status says so.
+  await search.fill('Later commit 49, Feature branch');
+  await expect.poll(shown).toEqual([expect.stringMatching(/^commit-/), `commit-${topic}`]);
+  await expect(page.locator('.graph-rail path.graph-skip')).not.toHaveCount(0);
+  await expect(page.getByRole('status').filter({ hasText: 'Dashed lines skip commits that don’t match' })).toBeVisible();
+  await capture(page, 'git-graph-search-phone.png');
+  await page.getByRole('button', { name: 'Clear search' }).click();
+
+  await page.getByRole('button', { name: 'Load more commits' }).click();
+  await expect(rows).toHaveCount(53);
   const build = page.getByRole('link', { name: 'CI · Succeeded' });
   await build.evaluate(link => link.scrollIntoView({ block: 'center' }));
   const scrollY = await page.evaluate(() => window.scrollY);
@@ -170,28 +163,28 @@ test('Git Graph shows a merged branch and exact CI links alongside the Activity 
   await build.click();
   await expect(page.locator('#page .status-chip').first()).toHaveText('Succeeded');
   await page.getByRole('link', { name: /Back to Git Graph/ }).click();
-  await expect(page.locator('.graph-commit')).toHaveCount(53);
+  await expect(rows).toHaveCount(53);
   await expect(build).toBeFocused();
-  await expect(search).toHaveValue('people:Jo Dij');
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(scrollY);
   await build.click();
   await expect(page.locator('#page .status-chip').first()).toHaveText('Succeeded');
   await page.getByRole('link', { name: 'Git Graph', exact: true }).click();
-  await expect(page.locator('.graph-commit')).toHaveCount(50);
+  await expect(rows).toHaveCount(50);
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
 
   git(local, 'switch', '-c', 'unrelated-graph-branch');
   const unrelated = commit(local, 'local-only.txt', 'Local-only history marker');
   git(local, 'switch', 'main');
   await search.fill('Local-only history marker');
-  await expect(page.locator('.graph-match')).toHaveCount(0);
+  await expect(page.getByText('No commits match this search.')).toBeVisible();
   const history = page.getByLabel('History', { exact: true });
   await history.selectOption('local');
-  await expect(page.locator('.graph-match')).toHaveAttribute('id', `commit-${unrelated}`);
+  await expect.poll(shown).toEqual([`commit-${unrelated}`]);
   await expect(page.getByRole('status').filter({ hasText: 'Checkout and all local branches' })).toBeVisible();
   await history.selectOption('checkout');
-  await expect(page.locator('.graph-commit')).toHaveCount(50);
+  await expect(page.getByText('No commits match this search.')).toBeVisible();
   await search.fill('people:Jo Dij');
+  await expect.poll(shown).toEqual([`commit-${topic}`]);
 
   await page.getByRole('link', { name: 'Activity', exact: true }).click();
   await expect(page.getByRole('button', { name: /^Preview pipeline/ })).toBeVisible();
@@ -221,6 +214,8 @@ test('Git Graph shows a merged branch and exact CI links alongside the Activity 
   await page.getByRole('link', { name: 'Activity', exact: true }).click();
   await page.getByRole('link', { name: 'Git Graph', exact: true }).click();
   await expect(page.locator('.graph-subject').first()).toHaveText(topicSubject);
+  await expect(page.locator('.graph-commit')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Clear search' }).click();
 
   const checkout = page.locator('.checkout-bar');
   const remoteTip = commit(source, 'graph-remote.txt', 'Graph upstream update');
@@ -232,7 +227,7 @@ test('Git Graph shows a merged branch and exact CI links alongside the Activity 
   await checkout.getByRole('button', { name: 'Pull', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Pull', exact: true }).click();
   await expect(page.locator(`#commit-${remoteTip}`)).toHaveAttribute('aria-current', 'true');
-  await expect(search).toHaveValue('people:Jo Dij');
+  await expect(search).toHaveValue('');
 
   const switchButton = checkout.getByRole('button', { name: 'Switch branch…' });
   const picker = page.locator('#branch-dialog');
@@ -273,7 +268,7 @@ test('Git Graph shows a merged branch and exact CI links alongside the Activity 
   await expect(page.locator('.checkout-bar .checkout-state > code').first()).toHaveText('graph-topic');
   await page.getByRole('link', { name: /Back to Git Graph/ }).click();
   await expect(page.locator('.graph-subject').first()).toHaveText('Graph upstream update');
-  await expect(search).toHaveValue('people:Jo Dij');
+  await expect(search).toHaveValue('');
   await expect(page.getByRole('button', { name: 'Load more commits' })).toHaveCount(0);
 });
 
