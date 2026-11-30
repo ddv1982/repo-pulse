@@ -421,3 +421,19 @@ test('crossing the 640px breakpoint moves focus from a filter menu to its visibl
     await expect.poll(active, { message: `${name}, narrow to wide` }).toBe(toggle);
   }
 });
+
+test('widening past 640px with the Filters button focused moves focus to the search box', async t => {
+  const { page } = await setup(t);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#activity-filters-toggle').focus();
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await expect(page.locator('#activity-filters-toggle')).toBeHidden();
+  await expect(page.locator('#feed-search')).toBeFocused();
+  // A control that left focus earlier does not take it back on a later resize.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('#feed-search')).toBeHidden();
+  await page.mouse.click(5, 300);
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await expect(page.locator('#feed-search')).toBeVisible();
+  assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'BODY');
+});
