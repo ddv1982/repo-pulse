@@ -34,6 +34,8 @@ export function replacementFocus(id: string) {
     const trigger = document.getElementById('graph-type-toggle');
     return trigger?.checkVisibility() ? trigger : document.getElementById('graph-filters-toggle');
   }
+  // The Filters buttons hide above 640px, where the filters they open are always shown.
+  if (id === 'activity-filters-toggle') return document.getElementById('feed-search');
   if (id === 'graph-filters-toggle') return document.getElementById('graph-search');
   if (id === 'graph-search' || id === 'graph-scope') return document.getElementById('graph-filters-toggle');
   const filterTrigger =

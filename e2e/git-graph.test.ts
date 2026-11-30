@@ -529,3 +529,18 @@ test('a state answer that disables the shown repository moves a focused graph to
   await expect(page.getByRole('button', { name: 'Reload graph' })).toHaveCount(0);
   await expect(select).toBeFocused();
 });
+
+test('widening past 640px with the Git Graph Filters button focused moves focus to the search box', async t => {
+  const { repo, checkoutGit } = checkoutFixture(cleanupStack(t));
+  const store = createStore();
+  defer(t, () => store.close());
+  store.saveRepo(repo);
+  const url = await listen(t, testApp({ store, checkoutGit }));
+  const page = await openPage(t, { key: TEST_KEY });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${url}/#graph`);
+  await page.locator('#graph-filters-toggle').focus();
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await expect(page.locator('#graph-filters-toggle')).toBeHidden();
+  await expect(page.locator('#graph-search')).toBeFocused();
+});
