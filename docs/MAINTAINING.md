@@ -49,7 +49,7 @@ Use the shared `.btn`, `.control`, `.ghost`, and `.search` classes. Choose one s
 [web/app.css](../web/app.css) only imports the files in [web/styles/](../web/styles/), in cascade order:
 
 - `tokens.css`: control and option-row sizes, the `--text-*` type scale, the `--space-*` spacing scale, colors and theme backdrops, and the list of breakpoints. Use a token where a value is on its scale; a value off the scale stays literal where it is used.
-- `base.css`: element defaults. `components.css`: shared controls, `.search`, menus and their option rows, and dialogs. `layout.css`: the shell, header (including its Light tint and blur) and page tabs.
+- `base.css`: element defaults. `components.css`: shared controls, `.search`, menus and their option rows, and dialogs. `layout.css`: the shell, transparent header and page tabs.
 - One file per screen or concern: `activity-toolbar.css`, `feed.css` (Activity rows), `activity-detail.css`, `activity-tree.css`, `repositories.css`, `settings.css` and `git-graph.css`.
 
 Media queries use three shared breakpoints, documented at the top of `tokens.css`: 640 px (the phone layout), 768 px (touch-sized controls) and 1100 px (the wide feed), plus 360 px for the narrowest phones. Write `min-width: N` and `max-width: N - 1px`. Scripts that follow the layout breakpoint read it from [src/ui/breakpoints.ts](../src/ui/breakpoints.ts), never a literal. A width that fits one component's content stays in that component's file, and `tokens.css` lists it.
