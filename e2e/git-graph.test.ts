@@ -189,6 +189,31 @@ test('Git Graph shows a merged branch and exact CI links alongside the Activity 
   await page.getByRole('button', { name: 'Filters', exact: true }).click();
   await expect(rows).toHaveCount(3);
 
+  // Saved filters work as on Activity: save, clear, choose one to restore it, then change and update it.
+  const presets = page.locator('#saved-filter-toggle');
+  await typeToggle.click();
+  await page.getByRole('option', { name: 'Merge commits', exact: true }).click();
+  await page.getByRole('button', { name: 'Save filter…' }).click();
+  await expect(page.getByRole('dialog')).toContainText('Current checkout · Merge commits');
+  await page.getByRole('textbox', { name: 'Filter name' }).fill('Merges');
+  await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(presets).toHaveAccessibleName('Saved filter: Merges');
+  await page.getByRole('button', { name: 'Clear filter', exact: true }).click();
+  await expect(presets).toHaveAccessibleName('Saved filters');
+  await expect(rows).toHaveCount(3);
+  await presets.click();
+  await page.getByRole('option', { name: /^Merges/ }).click();
+  await expect(page.getByText('Applied “Merges”.')).toBeVisible();
+  await expect.poll(shown).toEqual([`commit-${head}`]);
+  await expect(typeToggle).toHaveText(/Merge commits/);
+  await search.fill('graph topic');
+  await expect(presets).toHaveAccessibleName('Saved filter: Merges, modified');
+  await page.getByRole('button', { name: 'Update “Merges”' }).click();
+  await expect(page.getByText('Saved filter updated.')).toBeVisible();
+  await expect(presets).toHaveAccessibleName('Saved filter: Merges');
+  await page.getByRole('button', { name: 'Clear filter', exact: true }).click();
+  await expect(rows).toHaveCount(3);
+
   // A match older than the first page is found without asking for older history.
   for (let i = 0; i < 50; i++) git(local, 'commit', '--allow-empty', '-m', `Later commit ${i}`);
   await search.fill('people:Jo Dij');
@@ -253,6 +278,8 @@ test('Git Graph shows a merged branch and exact CI links alongside the Activity 
   const activitySearch = page.getByRole('searchbox', { name: 'Search activity' });
   if (!(await activitySearch.isVisible())) await page.getByRole('button', { name: 'Filters', exact: true }).click();
   await expect(activitySearch).toHaveValue('');
+  // Git Graph's saved filters are not offered on Activity.
+  await expect(page.locator('#saved-filter-toggle')).toHaveCount(0);
   await activitySearch.fill('Preview pipeline');
 
   await page.getByRole('link', { name: 'Repositories', exact: true }).click();

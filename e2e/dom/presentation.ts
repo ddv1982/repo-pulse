@@ -1173,6 +1173,7 @@ test('two sections of the same day in a feed out of time order get distinct day 
     enabledRepos: [repo],
     allRepos: [repo],
     savedFilters: [],
+    savedGraphFilters: [],
     syncStatus: { overall: { state: 'empty' }, repos: {} },
     activity: { items, total: 3, newItems: 0, newUpdates: 0, nextCursor: null, filterOptions: [] },
   });

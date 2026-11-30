@@ -210,6 +210,7 @@ function pageState(activity: PageState['activity']): PageState {
     events,
     activityRevision: '1',
     savedFilters: [],
+    savedGraphFilters: [],
     demo: false,
   };
 }

@@ -84,6 +84,7 @@ const page = (overall: ShownSyncStatus, repos: Record<string, SyncStatus> = {}):
   jobs: [],
   activityRevision: '1',
   savedFilters: [],
+  savedGraphFilters: [],
   demo: false,
 });
 const headerView = { route: 'activity' as const, unseenOnly: true };
@@ -246,6 +247,7 @@ test('a state without a sync status reads as unavailable, not as no repositories
       jobs: [],
       activityRevision: '1',
       savedFilters: [],
+      savedGraphFilters: [],
       settings: { refreshEnabled: true, refreshResumedAt: null },
       demo: false,
     })),

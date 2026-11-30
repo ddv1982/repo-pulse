@@ -1,4 +1,15 @@
-import type { GitGraphScope, GitHistoryActivity, GitHistoryPage, GitHistorySearch, GraphRef, Repository } from '../contract.ts';
+import type {
+  GitGraphScope,
+  GitHistoryActivity,
+  GitHistoryPage,
+  GitHistorySearch,
+  GraphFilterSet,
+  GraphRef,
+  Repository,
+  SavedGraphFilter,
+} from '../contract.ts';
+import { joinActivitySearch, splitActivitySearch } from './activity-search.ts';
+import { renderSavedFilters } from './saved-filters.ts';
 import { graphTypeLabel, isGraphType, layoutGitGraph } from '../git-graph.ts';
 import { WIDE_LAYOUT } from './breakpoints.ts';
 import { statusLabel, statusTone } from '../activity-text.ts';
@@ -233,20 +244,41 @@ type GraphReturn = {
 };
 
 const FILTERS_KEY = 'repo-pulse.graph-filters';
-type GraphFilters = { query: string; type: string; scope: GitGraphScope; filtersOpen: boolean | undefined };
+const scopeLabel = (scope: GitGraphScope) => (scope === 'local' ? 'All local branches' : 'Current checkout');
+
+/** Whether the current filters differ from a saved filter's, ignoring spaces around the search and names. */
+export function isGraphFilterModified(saved: GraphFilterSet | undefined, current: GraphFilterSet) {
+  const normalized = (filters: GraphFilterSet | undefined) =>
+    filters && [filters.search.trim(), filters.people.trim(), filters.type, filters.scope, filters.repoId];
+  return JSON.stringify(normalized(saved)) !== JSON.stringify(normalized(current));
+}
+
+const savedFilterText = {
+  subtitle: (filters: GraphFilterSet) => `${scopeLabel(filters.scope)} · ${graphTypeLabel(filters.type)}`,
+  help: 'Choosing a saved filter also restores its History setting and repository.',
+};
+type GraphFilters = {
+  query: string;
+  type: string;
+  scope: GitGraphScope;
+  filtersOpen: boolean | undefined;
+  /** The saved filter last applied or saved, while the reader keeps using it. */
+  savedFilterId: string;
+};
 
 /** The filters this browser session last used on Git Graph; defaults when there are none or storage is unavailable. */
 function readGraphFilters(): GraphFilters {
-  const defaults: GraphFilters = { query: '', type: '', scope: 'checkout', filtersOpen: undefined };
+  const defaults: GraphFilters = { query: '', type: '', scope: 'checkout', filtersOpen: undefined, savedFilterId: '' };
   try {
     const value: unknown = JSON.parse(sessionStorage.getItem(FILTERS_KEY) ?? 'null');
     if (!value || typeof value !== 'object') return defaults;
-    const { query, type, scope, filtersOpen } = value as Record<string, unknown>;
+    const { query, type, scope, filtersOpen, savedFilterId } = value as Record<string, unknown>;
     return {
       query: typeof query === 'string' ? query : '',
       type: typeof type === 'string' && isGraphType(type) ? type : '',
       scope: scope === 'local' ? 'local' : 'checkout',
       filtersOpen: typeof filtersOpen === 'boolean' ? filtersOpen : undefined,
+      savedFilterId: typeof savedFilterId === 'string' ? savedFilterId : '',
     };
   } catch {
     return defaults;
@@ -273,7 +305,7 @@ export function createGraphController({
 }: {
   request: typeof import('../api.ts').request;
   page: HTMLElement;
-  state: () => { enabledRepos: Repository[]; activityRevision: string };
+  state: () => { enabledRepos: Repository[]; activityRevision: string; savedGraphFilters: SavedGraphFilter[] };
   /** The Activity repository scope: one repository in it is the graph's first choice. */
   scope: () => string[] | null;
   isActive: () => boolean;
@@ -319,6 +351,7 @@ export function createGraphController({
   let type = saved.type;
   /** Whether the Filters disclosure is open on a phone; wider screens always show the filters. */
   let filtersOpen = saved.filtersOpen;
+  let savedFilterId = saved.savedFilterId;
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
   let visit = 0;
   let back: GraphReturn | undefined;
@@ -347,6 +380,39 @@ export function createGraphController({
     return parsed || type ? { search: parsed?.search ?? '', people: parsed?.people ?? '', type } : null;
   }
 
+  /** The saved filter in use, if it still exists. */
+  const selectedSaved = () => state().savedGraphFilters.find(filter => filter.id === savedFilterId);
+
+  /** The filters as a saved filter stores them. */
+  function currentFilters(): GraphFilterSet {
+    return { ...splitActivitySearch(query), type, scope: graphScope, repoId: selection().repo?.id ?? null };
+  }
+
+  /**
+   * Applies a saved filter: its search, Type and History, and its repository when that is still watched.
+   * @returns whether its repository is unavailable, so the graph stays on the one shown
+   */
+  function applySavedFilter({ id, filters }: SavedGraphFilter) {
+    const repo = state().enabledRepos.find(item => item.id === filters.repoId);
+    savedFilterId = id;
+    query = joinActivitySearch(filters.search, filters.people);
+    type = filters.type;
+    const scopeChanged = graphScope !== filters.scope;
+    graphScope = filters.scope;
+    saveFilters();
+    back = undefined;
+    if (repo && repo.id !== selection().repo?.id) {
+      onRepositoryChoice();
+      chosenId = repo.id;
+      sync();
+      readCheckout();
+    }
+    if (scopeChanged) reloadHistory();
+    else runSearch();
+    render();
+    return Boolean(filters.repoId) && !repo;
+  }
+
   /** Searches the shown history with the current filters, or shows the whole history when none is set. */
   function runSearch() {
     clearTimeout(searchTimer);
@@ -356,7 +422,7 @@ export function createGraphController({
   /** Remembers the filters for this browser session, as Activity does. */
   function saveFilters() {
     try {
-      sessionStorage.setItem(FILTERS_KEY, JSON.stringify({ query, type, scope: graphScope, filtersOpen }));
+      sessionStorage.setItem(FILTERS_KEY, JSON.stringify({ query, type, scope: graphScope, filtersOpen, savedFilterId }));
     } catch {
       // Storage can be unavailable, as in a private window; the filters still apply to this page.
     }
@@ -465,7 +531,18 @@ export function createGraphController({
         repos,
         repo,
         history.state,
-        { query, type, scope: graphScope, filtersOpen, openMenu: openMenu() ?? '' },
+        {
+          query,
+          type,
+          scope: graphScope,
+          filtersOpen,
+          openMenu: openMenu() ?? '',
+          savedFilterId: selectedSaved()?.id ?? '',
+          saved: {
+            list: state().savedGraphFilters,
+            modified: Boolean(selectedSaved() && isGraphFilterModified(selectedSaved()?.filters, currentFilters())),
+          },
+        },
         repo ? checkout(repo.id) : undefined,
       );
     },
@@ -518,6 +595,24 @@ export function createGraphController({
     },
 
     selectRepository,
+    /** The graph's saved filters, as the shared saved filter actions use them. */
+    savedFilters: {
+      shown: () => isActive(),
+      list: () => state().savedGraphFilters,
+      selectedId: () => selectedSaved()?.id ?? '',
+      select(id: string) {
+        savedFilterId = id;
+        saveFilters();
+      },
+      current: currentFilters,
+      modified: isGraphFilterModified,
+      apply: applySavedFilter,
+      summary: (filters: GraphFilterSet) => {
+        const repo = state().enabledRepos.find(item => item.id === filters.repoId);
+        const search = joinActivitySearch(filters.search, filters.people);
+        return `Includes ${repo ? repo.name : 'the shown repository'} · ${scopeLabel(filters.scope)} · ${graphTypeLabel(filters.type)}${search ? ` · Search “${search}”` : ''}`;
+      },
+    },
     /** `/` on the graph focuses its search box, when the graph shows one. */
     focusSearch() {
       if (document.getElementById('graph-filters')?.hidden) {
@@ -551,6 +646,7 @@ export function createGraphController({
       // Clear filter leaves the History scope alone, as Activity's leaves its repository scope.
       'clear-graph-search': () => {
         type = '';
+        savedFilterId = '';
         search('', false);
       },
       'choose-graph-type': element => {
@@ -648,7 +744,7 @@ function foundStatus({ result, searching, stopped, limit }: Found, scope: GitGra
   return parts.join(' · ');
 }
 
-type FilterView = GraphFilters & { openMenu: string };
+type FilterView = GraphFilters & { openMenu: string; saved: { list: SavedGraphFilter[]; modified: boolean } };
 
 /** The Type menu: one choice, as in Activity's Type menu, from the types this repository's history can match. */
 function graphTypeMenu(value: string, options: string[], open: boolean) {
@@ -696,6 +792,7 @@ function graphFilters(state: State, view: FilterView, options: string[]) {
     <div class="activity-filter-bar graph-filter-bar">
       <button class="btn filters-toggle" id="graph-filters-toggle" ${action('toggle-graph-filters')} type="button"
         aria-expanded="${open}" aria-controls="graph-filters">Filters${count ? ` · ${count}` : ''}</button>
+      ${renderSavedFilters(view.saved.list, view.savedFilterId, view.saved.modified, view.openMenu, savedFilterText)}
       <div class="filters-box" id="graph-filters" ${open ? emptyHtml : html`hidden`}>
         <div class="toolbar">${renderSearchInput('graph-search', 'Search commits', 'Search message, author, ref or SHA…', query, 'search-graph')}
           <div class="filter-actions">
@@ -821,7 +918,15 @@ export function renderGitGraph(
   filters: Partial<FilterView> & { query: string },
   checkout?: CheckoutSnapshot,
 ) {
-  const view: FilterView = { type: '', scope: 'checkout', filtersOpen: undefined, openMenu: '', ...filters };
+  const view: FilterView = {
+    type: '',
+    scope: 'checkout',
+    filtersOpen: undefined,
+    openMenu: '',
+    savedFilterId: '',
+    saved: { list: [], modified: false },
+    ...filters,
+  };
   const { query } = view;
   const { page, loading, error, found } = state;
   const changed = found ? found.changed : state.changed;
