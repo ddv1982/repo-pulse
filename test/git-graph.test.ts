@@ -819,10 +819,10 @@ const searchOptions = { scope: 'checkout' as const, limit: 50, switchable: { rem
 
 test('a search reads a long history in a few growing reads that follow on from each other', async t => {
   const path = longHistory(t, 20_000, newest => `Commit ${newest}`);
-  const reads: [number, number][] = [];
+  const reads: [number, number, number][] = [];
   const run: GitRunner = (path, args, options) => {
     const value = (name: string) => Number(args.find(arg => arg.startsWith(`--${name}=`))?.split('=')[1]);
-    if (args[0] === 'log') reads.push([value('skip'), value('max-count')]);
+    if (args[0] === 'log') reads.push([value('skip'), value('max-count'), options?.maxBuffer ?? 0]);
     return runGit(path, args, options);
   };
   const search = createHistorySearch(run);
@@ -832,13 +832,15 @@ test('a search reads a long history in a few growing reads that follow on from e
   assert.equal(found?.complete, true);
   assert.equal(found?.searched, 20_000);
   // Reads of 2,000, 2,000, 4,000, 8,000 and 16,000, which reaches the end, instead of ten reads of 2,000; each asks for one more
-  // commit than it keeps, to see whether history continues.
+  // commit than it keeps, to see whether history continues. A read of 2,000 keeps its 32 MiB of output, and larger reads
+  // as much for each 2,000 commits.
+  const MiB = 1024 * 1024;
   assert.deepEqual(reads, [
-    [0, 2001],
-    [2000, 2001],
-    [4000, 4001],
-    [8000, 8001],
-    [16000, 16001],
+    [0, 2001, 32 * MiB],
+    [2000, 2001, 32 * MiB],
+    [4000, 4001, 64 * MiB],
+    [8000, 8001, 128 * MiB],
+    [16000, 16001, 256 * MiB],
   ]);
   assert.deepEqual(
     found?.commits.map(commit => commit.subject),
@@ -871,4 +873,45 @@ test('long messages early in a large read do not cost the bodies of short messag
     ['Short'],
   );
   assert.equal(found?.bodiesMissing, true, 'some long messages lose their bodies, as before');
+});
+
+test('a history change during a larger read that loses message bodies is reported, even when it was the only read', async t => {
+  const path = longHistory(t, 8_000, newest => (newest >= 4000 && newest < 4065 ? 'Long' : 'Short'));
+  const pad = 'x'.repeat(1024 * 1024);
+  let reads = 0;
+  const run: GitRunner = async (path, args, options) => {
+    const output = await runGit(path, args, args[0] === 'log' ? { ...options, maxBuffer: Infinity } : options);
+    if (args[0] !== 'log' || !args.some(arg => arg.endsWith('%x00%b'))) return output;
+    reads++;
+    // The second read uses up the first request's time, so the next request starts with the read of 4,000.
+    if (reads === 2) await new Promise(resolve => setTimeout(resolve, 1100));
+    if (args.includes('--max-count=4001') && reads === 3) {
+      // The branch moves while that read runs, and the read outlasts its request's time.
+      const tree = git(path, 'rev-parse', 'main^{tree}');
+      const next = git(
+        path,
+        '-c',
+        'user.email=test@example.test',
+        '-c',
+        'user.name=Test',
+        'commit-tree',
+        tree,
+        '-p',
+        'main',
+        '-m',
+        'Moved',
+      );
+      git(path, 'update-ref', 'refs/heads/main', next);
+      await new Promise(resolve => setTimeout(resolve, 1100));
+    }
+    const padded = output.split('\0Long\0').join(`\0Long\0${pad}`);
+    if (padded.length > (options?.maxBuffer ?? Infinity))
+      throw Object.assign(new Error('maxBuffer exceeded'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' });
+    return padded;
+  };
+  const search = createHistorySearch(run);
+  const query = { needles: parseSearchTerms('nothing matches'), names: [] };
+  const first = await search(path, 'main', query, searchOptions);
+  assert.equal(first.searched, 4000);
+  await assert.rejects(search(path, 'main', query, searchOptions), { code: 'GRAPH_CHANGED' });
 });
