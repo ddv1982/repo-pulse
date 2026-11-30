@@ -236,7 +236,13 @@ export function createCheckoutGit({
   async function searchHistory(
     repo: LinkedRepo,
     query: GraphQuery,
-    { scope, limit, snapshot, branches = [] }: { scope: GitGraphScope; limit: number; snapshot?: string; branches?: readonly string[] },
+    {
+      scope,
+      limit,
+      snapshot,
+      branches = [],
+      signal,
+    }: { scope: GitGraphScope; limit: number; snapshot?: string; branches?: readonly string[]; signal?: AbortSignal },
   ) {
     const path = await checkoutPath(repo);
     try {
@@ -246,6 +252,7 @@ export function createCheckoutGit({
         limit,
         ...(snapshot ? { snapshot } : {}),
         switchable: { remote, branches: new Set(branches) },
+        ...(signal ? { signal } : {}),
       });
     } catch (error) {
       if (isAppError(error)) throw error;

@@ -59,7 +59,7 @@ export function historyRoutes({ store, historyImporter, checkoutGit, reset }: Ap
         ),
       );
     },
-    'GET /api/repos/:id/graph/search': async ({ params: { id }, query }) => {
+    'GET /api/repos/:id/graph/search': async ({ params: { id }, query, signal }) => {
       const repo = store.getEnabledRepo(id);
       const search = query.get('search') ?? '';
       if (search.length > 300) throw invalid('Enter up to 300 characters in Git Graph search.');
@@ -83,7 +83,7 @@ export function historyRoutes({ store, historyImporter, checkoutGit, reset }: Ap
           ...(type ? { type } : {}),
           ...(activity ? { linked: linkedTypes(activity) } : {}),
         },
-        { scope, limit, ...(snapshot ? { snapshot } : {}), branches: store.listBranches(repo) },
+        { scope, limit, ...(snapshot ? { snapshot } : {}), branches: store.listBranches(repo), signal },
       );
       return withCommitActivity(
         result,
