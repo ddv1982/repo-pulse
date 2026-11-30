@@ -1,6 +1,7 @@
 import { joinActivitySearch } from './activity-search.ts';
 import { activityHref } from './navigation.ts';
-import { savedRepositoryScope } from './saved-filters.ts';
+import { currentActivityFilters, isSavedFilterModified, savedRepositoryScope } from './saved-filters.ts';
+import { clearedByBrowser } from './search-field.ts';
 import type { Actions } from './actions.ts';
 import type { SavedActivityFilter } from '../contract.ts';
 import type { Shell } from './shell.ts';
@@ -148,9 +149,13 @@ export function createActivityController(
           .concat(disabled.map(repo => repo.id));
         activityChanged();
       },
-      'search-activity': element => {
+      'search-activity': (element, event) => {
         if (!(element instanceof HTMLInputElement)) return;
         ui.search = element.value;
+        // Clearing the box stops using the saved filter, as Clear filter does, rather than leaving it to be updated.
+        const saved = state().savedFilters.find(filter => filter.id === ui.savedFilterId);
+        if (saved && clearedByBrowser(element, event) && isSavedFilterModified(saved.filters, currentActivityFilters(ui), state().allRepos))
+          ui.savedFilterId = '';
         activityChanged({ debounce: true });
       },
       ...seen.actions,
