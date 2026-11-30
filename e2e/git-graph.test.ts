@@ -99,6 +99,10 @@ test('Git Graph shows a merged branch and exact CI links alongside the Activity 
   await expect.poll(shown).toEqual([`commit-${topic}`]);
   await expect(topicRow.locator('.graph-author mark')).toHaveText(['Jo', 'Dij']);
   await expect(search).toBeFocused();
+  // Without people:, two or more words still find the author by word starts and mark them.
+  await search.fill('jo dij');
+  await expect.poll(shown).toEqual([`commit-${topic}`]);
+  await expect(topicRow.locator('.graph-author mark')).toHaveText(['Jo', 'Dij']);
   // Spaces belong to the term; commas separate terms, any of which may match.
   await search.fill('branch work');
   await expect.poll(shown).toEqual([`commit-${topic}`]);

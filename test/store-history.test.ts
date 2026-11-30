@@ -1016,6 +1016,43 @@ test('Activity search finds short names across accents and People matches name f
   }
 });
 
+test('a plain search of two or more words also finds people by word starts, as People does', () => {
+  const store = setup();
+  try {
+    store.insertEvents([
+      event('anita', { actor: 'Anita Veldman' }),
+      event('douwe', { actor: 'Douwe de Vries' }),
+      event('closer', { kind: 'pr', actor: 'Chris', data: { closedBy: 'Douwe de Vries' } }),
+      event('vote', { kind: 'pr', actor: 'Chris', data: { voteChanges: [{ name: 'Douwe de Vries', vote: 10 }] } }),
+      event('assigned', { kind: 'pr', actor: 'Chris', data: { reviewers: [stub<Reviewer>({ name: 'Douwe de Vries' })] } }),
+      event('branch', { branch: 'douwe/x/vries' }),
+      event('title', { title: 'Douwe X Vries' }),
+      event('linked', { actor: 'Microsoft.VisualStudio.Services.TFS' }),
+    ]);
+    store.enrichEvent('linked', { mergeEvidence: { prs: [{ pullRequestId: 12, closedBy: { displayName: 'Douwe de Vries' } }] } });
+    const ids = (filters: ActivityRequest) =>
+      store
+        .queryActivity(filters)
+        .items.flatMap(item => item.eventIds)
+        .sort();
+    // The people People would find, but not a branch or title that only holds the same words.
+    assert.deepEqual(ids({ search: 'anita veldman, douwe vries' }), ['anita', 'closer', 'douwe', 'linked', 'vote']);
+    assert.deepEqual(ids({ search: 'douwe vries' }), ids({ people: 'douwe vries' }));
+    // Words keep their order; People still narrows; a single word is still found anywhere in the text.
+    assert.deepEqual(ids({ search: 'vries douwe' }), []);
+    assert.deepEqual(ids({ search: 'douwe vries', people: 'anita' }), []);
+    assert.deepEqual(ids({ search: 'douwe vries', people: 'chris' }), ['closer', 'vote']);
+    assert.deepEqual(ids({ search: 'vries' }), ['assigned', 'branch', 'closer', 'douwe', 'linked', 'title', 'vote']);
+    // Counts and later pages agree with the matches.
+    const first = store.queryActivity({ search: 'anita veldman, douwe vries', limit: 2 });
+    const rest = store.queryActivity({ search: 'anita veldman, douwe vries', cursor: first.nextCursor ?? undefined });
+    assert.equal(first.total, 5);
+    assert.equal([...first.items, ...rest.items].length, 5);
+  } finally {
+    store.close();
+  }
+});
+
 test('name search preserves decomposed non-Latin text and handles punctuation within name fragments', () => {
   const store = setup();
   try {

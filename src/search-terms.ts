@@ -20,6 +20,25 @@ export function parsePeople(value: string) {
   return names;
 }
 
+const nameWords = /[\p{L}\p{M}\p{N}]+/gu;
+
+/**
+ * The search terms that can also match a person's name by word starts, as People does: those with a space and at
+ * least two words, so `douwe vries` finds Douwe de Vries. A single word already matches within a name.
+ */
+export function nameTerms(terms: string[]) {
+  return terms.filter(term => /\s/u.test(term) && (term.match(nameWords)?.length ?? 0) >= 2);
+}
+
+/**
+ * Whether lowercase `text` holds every word of one of `terms`, as it must for any name in it to match that term by
+ * word starts. A quick check before reading the names themselves.
+ */
+export function mayMatchNames(text: string, terms: string[]) {
+  const folded = /\P{ASCII}/u.test(text) ? foldSearchText(text) : text;
+  return terms.some(term => (foldSearchText(term).match(nameWords) ?? []).every(word => folded.includes(word)));
+}
+
 function matchesName(name: string, term: string) {
   if (name.includes(term)) return true;
   if (!/\s/u.test(term)) return false;

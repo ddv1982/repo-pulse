@@ -264,6 +264,10 @@ test('People and named filters restore a scoped Activity search after app restar
   await expect(page.locator('li[data-event-id="unrelated-search"]')).toHaveCount(0);
   await expect(page.locator('li[data-event-id="text-only"]')).toBeVisible();
   await expect(page.locator('li[data-event-id="bob-person"]')).toBeVisible();
+  // Two or more words also find a person by word starts, as People does, but not text that only holds them.
+  await people.fill('Ali Ex');
+  await expect(page.locator('li[data-event-id="alice-person"]')).toBeVisible();
+  await expect(page.locator('li[data-event-id="text-only"]')).toHaveCount(0);
   await people.fill('people:Ali Ex, Bo');
   await expect(page.locator('li[data-event-id="alice-person"]')).toBeVisible();
   await expect(page.locator('li[data-event-id="bob-person"]')).toBeVisible();
