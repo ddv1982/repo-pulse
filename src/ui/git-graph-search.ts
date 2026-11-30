@@ -1,6 +1,7 @@
 import type { GitHistoryPage } from '../contract.ts';
 import { foldSearchText, parseSearchTerms, peopleNames, PEOPLE_LIMIT_MESSAGE } from '../search-terms.ts';
 import { splitActivitySearch } from './activity-search.ts';
+import { searchableBody } from '../git-graph.ts';
 
 export type Range = readonly [start: number, end: number];
 type Field = 'subject' | 'author' | 'email' | 'body' | 'sha' | `ref:${string}`;
@@ -53,7 +54,7 @@ function add(hits: Hits, field: Field, ranges: Range[]) {
   if (ranges.length) hits.set(field, [...(hits.get(field) ?? []), ...ranges]);
 }
 
-export const searchableBody = (body: string | undefined) => body?.trim().replace(/\s+/gu, ' ') ?? '';
+export { searchableBody };
 
 /**
  * A Git Graph search, read with Activity's rules: the text before ` | people:` holds terms separated by commas, any of

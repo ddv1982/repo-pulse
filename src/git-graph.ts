@@ -36,7 +36,8 @@ export function layoutGitGraph(commits: Commit[]) {
       next.push({ id: first, color, ...dash(skipped[0]) });
     }
     const outgoing = parents.map((parent, index) => {
-      let to = index === 0 ? firstSlot : next.findIndex(lane => lane.id === parent);
+      // A dashed line shares a lane only with another dashed line, so it stays dashed down to its ancestor.
+      let to = index === 0 ? firstSlot : next.findIndex(lane => lane.id === parent && Boolean(lane.dashed) === Boolean(skipped[index]));
       if (to < 0) {
         to = next.length;
         next.push({ id: parent, color: nextColor++, ...dash(skipped[index]) });
@@ -49,3 +50,6 @@ export function layoutGitGraph(commits: Commit[]) {
   });
   return { rows, width };
 }
+
+/** A message body as the graph searches and shows it: trimmed, with each run of whitespace as one space. */
+export const searchableBody = (body: string | undefined) => body?.trim().replace(/\s+/gu, ' ') ?? '';

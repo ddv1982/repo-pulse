@@ -15,7 +15,8 @@ export type GraphSearchQuery = { search: string; people: string };
 
 /**
  * The search results shown in place of the graph. `limit` is how many matches the reader asked to see; `searching`
- * while a request is reading history, and `stopped` once the reader stopped it.
+ * while a request is reading or about to read history, and `stopped` once the reader stopped it. `changed` says the
+ * checkout moved under these results; the unfiltered history keeps its own flag.
  */
 type Found = {
   key: string;
@@ -24,6 +25,7 @@ type Found = {
   limit: number;
   searching: boolean;
   stopped: boolean;
+  changed: boolean;
   error: string;
 };
 
@@ -43,8 +45,9 @@ type Options = {
   render: () => void;
 };
 
-/** One page of search results; Load more matches asks for this many more. */
+/** One page of search results; Load more matches asks for this many more, up to the most one answer can hold. */
 export const SEARCH_PAGE = 50;
+const SEARCH_MAX = 1000;
 const isChanged = (error: unknown) => error instanceof Error && 'code' in error && error.code === 'GRAPH_CHANGED';
 const message = (error: unknown, fallback: string) => (error instanceof Error ? error.message : fallback);
 
@@ -97,8 +100,8 @@ export function createGitGraph({ read, find, render }: Options) {
     // A continued search keeps showing what it found; a new one starts empty, as Activity does.
     const previous = resume && state.found?.key === key ? state.found.result : null;
     let snapshot = previous?.snapshot;
-    let pending: Found = { key, query, result: previous, limit, searching: true, stopped: false, error: '' };
-    state = { ...state, found: pending, ...(resume ? {} : { changed: false }) };
+    let pending: Found = { key, query, result: previous, limit, searching: true, stopped: false, changed: false, error: '' };
+    state = { ...state, found: pending };
     render();
     try {
       for (;;) {
@@ -114,8 +117,8 @@ export function createGitGraph({ read, find, render }: Options) {
     } catch (error) {
       if (state.found !== pending) return;
       const changed = isChanged(error);
-      pending = { ...pending, searching: false, error: changed ? '' : message(error, 'Could not search Git history.') };
-      state = { ...state, found: pending, changed: changed || state.changed };
+      pending = { ...pending, searching: false, changed, error: changed ? '' : message(error, 'Could not search Git history.') };
+      state = { ...state, found: pending };
       render();
     } finally {
       if (finding === controller) finding = undefined;
@@ -147,22 +150,35 @@ export function createGitGraph({ read, find, render }: Options) {
       finding?.abort();
       state = empty;
     },
+    /** The checkout moved under the shown commits: the search results while a search is shown, else the history. */
     markChanged(snapshot: string) {
-      if (this.snapshot !== snapshot || state.changed) return;
-      reading?.abort();
-      finding?.abort();
-      state = {
-        ...state,
-        loading: false,
-        changed: true,
-        error: '',
-        ...(state.found ? { found: { ...state.found, searching: false } } : {}),
-      };
+      const { found } = state;
+      if (found) {
+        if (found.result?.snapshot !== snapshot || found.changed) return;
+        finding?.abort();
+        state = { ...state, found: { ...found, searching: false, changed: true } };
+      } else {
+        if (state.page?.snapshot !== snapshot || state.changed) return;
+        reading?.abort();
+        state = { ...state, loading: false, changed: true, error: '' };
+      }
       render();
     },
     reload: () => load(null),
     more: () => {
       if (state.page?.nextCursor) return load(state.page.nextCursor);
+    },
+    /**
+     * Shows that a search for `query` is about to start: earlier results and requests end now, so nothing from them
+     * appears while the reader is still typing.
+     */
+    prepare(query: GraphSearchQuery) {
+      finding?.abort();
+      const key = JSON.stringify([query.search, query.people]);
+      state = {
+        ...state,
+        found: { key, query, result: null, limit: SEARCH_PAGE, searching: true, stopped: false, changed: false, error: '' },
+      };
     },
     search: (query: GraphSearchQuery | null) => {
       if (query) return search(query, SEARCH_PAGE);
@@ -175,7 +191,8 @@ export function createGitGraph({ read, find, render }: Options) {
     /** Shows more matches, reading further history if the search needs it. */
     moreMatches() {
       const found = state.found;
-      if (found?.result && !found.searching) return search(found.query, found.limit + SEARCH_PAGE, true);
+      if (found?.result && !found.searching && found.limit < SEARCH_MAX)
+        return search(found.query, Math.min(found.limit + SEARCH_PAGE, SEARCH_MAX), true);
     },
     /** Continues a stopped search from where it stopped. */
     continueSearch() {
@@ -340,8 +357,12 @@ export function createGraphController({
   function search(value: string, debounce = true) {
     query = value;
     clearTimeout(searchTimer);
-    if (!debounce || !parseGraphSearch(value)) runSearch();
-    else searchTimer = setTimeout(runSearch, 250);
+    const parsed = parseGraphSearch(value);
+    if (!debounce || !parsed || parsed.error) runSearch();
+    else {
+      history.prepare(parsed);
+      searchTimer = setTimeout(runSearch, 250);
+    }
     render();
   }
 
@@ -397,6 +418,9 @@ export function createGraphController({
       }
       sync();
       if (!restore) return false;
+      // A search the reader was still typing when they left had not started; start it now.
+      const found = history.state.found;
+      if (query && found && !found.result && !found.searching) runSearch();
       void probe();
       const isCurrent = currentView();
       requestAnimationFrame(() => {
@@ -507,13 +531,15 @@ const plural = (count: number, word: string) =>
   `${count.toLocaleString('en')} ${word}${count === 1 ? '' : word.endsWith('h') ? 'es' : 's'}`;
 
 /** What the results cover: how many commits matched and were searched, and whether the search is still reading. */
-function foundStatus({ result, searching, stopped }: Found, scope: GitGraphScope) {
-  if (!result) return searching ? 'Searching Git history…' : '';
+function foundStatus({ result, searching, stopped, limit }: Found, scope: GitGraphScope) {
+  if (!result) return searching ? 'Searching Git history…' : stopped ? 'Search stopped' : '';
   const parts = [
     plural(result.commits.length, 'match') + (result.more && !searching ? ' shown' : ''),
     `${plural(result.searched, 'commit')} searched`,
     scopeText(scope),
   ];
+  if (result.more && !searching && limit >= SEARCH_MAX && result.commits.length >= SEARCH_MAX)
+    parts.push(`Showing the first ${plural(SEARCH_MAX, 'match')}; refine the search to see others`);
   if (searching) parts.push('Searching older commits…');
   else if (result.complete) parts.push('End of available history');
   else if (result.capped) parts.push(`Searched the most recent ${plural(result.searched, 'commit')}`);
@@ -524,7 +550,8 @@ function foundStatus({ result, searching, stopped }: Found, scope: GitGraphScope
 }
 
 function graphSearch(state: State, query: string, scope: GitGraphScope) {
-  const { page, found, changed } = state;
+  const { page, found } = state;
+  const changed = found ? found.changed : state.changed;
   const parsed = parseGraphSearch(query);
   const result = found?.result;
   const status = parsed?.error
@@ -534,14 +561,17 @@ function graphSearch(state: State, query: string, scope: GitGraphScope) {
       : page
         ? `${plural(page.commits.length, 'commit')} loaded · ${scopeText(scope)}${page.nextCursor ? ' · More history available' : ''}${page.shallow ? ' · Shallow checkout' : ''}`
         : '';
+  const full = Boolean(found && result && result.commits.length >= found.limit);
   const next =
     !found || changed || parsed?.error
       ? emptyHtml
       : found.searching
         ? html`<button type="button" class="btn" id="graph-stop-search" ${action('stop-graph-search')}>Stop search</button>`
-        : result?.more && result.commits.length >= found.limit
-          ? html`<button type="button" class="btn" id="graph-more-matches" ${action('more-graph-matches')}>Load more matches</button>`
-          : result?.more || found.error
+        : full
+          ? result?.more && found.limit < SEARCH_MAX
+            ? html`<button type="button" class="btn" id="graph-more-matches" ${action('more-graph-matches')}>Load more matches</button>`
+            : emptyHtml
+          : !result || result.more || found.error
             ? html`<button type="button" class="btn" id="graph-continue-search" ${action('continue-graph-search')}>${found.error ? 'Retry search' : 'Continue search'}</button>`
             : emptyHtml;
   return html`<div class="graph-search">
@@ -671,7 +701,8 @@ export function renderGitGraph(
   checkout?: CheckoutSnapshot,
   scope: GitGraphScope = 'checkout',
 ) {
-  const { page, loading, error, changed, found } = state;
+  const { page, loading, error, found } = state;
+  const changed = found ? found.changed : state.changed;
   const parsed = parseGraphSearch(query);
   const search = parsed && !parsed.error ? parsed : null;
   const target = repo ? switchTarget(repo, changed, checkout) : null;

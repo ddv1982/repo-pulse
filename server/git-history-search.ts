@@ -5,6 +5,7 @@
 import type { GitRunner } from './git.ts';
 import type { GitGraphScope, GitHistorySearch, GraphLink } from '../src/contract.ts';
 import { foldSearchText, matchesPersonName } from '../src/search-terms.ts';
+import { searchableBody } from '../src/git-graph.ts';
 import { conflict } from './errors.ts';
 import { labelCommit, readCommits, readGraphContext, type GraphCommit, type SwitchableRefs } from './git-history.ts';
 
@@ -17,12 +18,16 @@ const CHUNK_SIZE = 2000;
 const CHUNK_BUFFER = 32 * 1024 * 1024;
 
 type Entry = GraphCommit & { lower: string; folded: string };
-type Index = { snapshot: string; commits: Entry[]; positions: Map<string, number>; complete: boolean; busy: Promise<unknown> };
+type Index = { snapshot: string; commits: Entry[]; complete: boolean; busy: Promise<unknown> };
 export type GraphQuery = { needles: string[]; names: string[] };
 
-/** The text a search term can match: SHA, subject, author, email, message body and ref labels, one field per line. */
+/**
+ * The text a search term can match: SHA, subject, author, email, message body and ref labels, one field per line. The
+ * body is matched as the graph shows it, with runs of whitespace as one space.
+ */
 function entry(commit: GraphCommit, refs: string[]): Entry {
-  const lower = [commit.id, commit.subject, commit.author, commit.authorEmail ?? '', commit.body ?? '', ...refs].join('\n').toLowerCase();
+  const fields = [commit.id, commit.subject, commit.author, commit.authorEmail ?? '', searchableBody(commit.body), ...refs];
+  const lower = fields.join('\n').toLowerCase();
   return { ...commit, lower, folded: foldSearchText(lower) };
 }
 
@@ -55,8 +60,7 @@ export function graphLinks(commits: GraphCommit[], matches: Set<string>) {
       }
     }
     if (matches.has(commit.id)) links.set(commit.id, found);
-    // A long run of hidden merges could gather many lines; four keep the shape without flooding the graph with lanes.
-    else nearest.set(commit.id, found.slice(0, 4));
+    else nearest.set(commit.id, found);
   }
   return links;
 }
@@ -72,7 +76,7 @@ export function createHistorySearch(run: GitRunner) {
       indexes.set(key, current);
       return current;
     }
-    const created: Index = { snapshot, commits: [], positions: new Map(), complete: false, busy: Promise.resolve() };
+    const created: Index = { snapshot, commits: [], complete: false, busy: Promise.resolve() };
     indexes.delete(key);
     indexes.set(key, created);
     // Two checkouts' indexes at most: the one shown and the one just left.
@@ -91,10 +95,11 @@ export function createHistorySearch(run: GitRunner) {
       throw conflict('Git references changed. Search again to see the current history.', 'GRAPH_CHANGED');
     }
     const index = indexFor(`${scope}\0${path}`, summary.snapshot);
+    // Time spent waiting for another request's reading counts toward this request's budget.
+    const deadline = Date.now() + READ_BUDGET_MS;
     const extend = async () => {
       let found = 0;
       for (const commit of index.commits) if (matchesGraphQuery(commit, query)) found++;
-      const deadline = Date.now() + READ_BUDGET_MS;
       while (!index.complete && found <= limit && index.commits.length < SEARCH_COMMIT_LIMIT && Date.now() < deadline) {
         const count = Math.min(CHUNK_SIZE, SEARCH_COMMIT_LIMIT - index.commits.length);
         const { commits, more } = await readCommits(git, tips, index.commits.length, count, CHUNK_BUFFER);
@@ -103,7 +108,6 @@ export function createHistorySearch(run: GitRunner) {
             commit,
             (labels.get(commit.id) ?? []).map(ref => ref.label),
           );
-          index.positions.set(item.id, index.commits.length);
           index.commits.push(item);
           if (matchesGraphQuery(item, query)) found++;
         }
