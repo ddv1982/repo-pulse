@@ -658,8 +658,9 @@ function graphTypeMenu(value: string, options: string[], open: boolean) {
 
 /** What the shown commits cover: the search results' coverage, or how much unfiltered history is loaded. */
 function filterStatus({ page, found }: State, error: string, scope: GitGraphScope) {
+  // Invalid search text leaves any Type filter applied, so its results' coverage still shows after the error.
+  if (found) return [error, foundStatus(found, scope)].filter(Boolean).join(' · ');
   if (error) return error;
-  if (found) return foundStatus(found, scope);
   if (!page) return '';
   return `${plural(page.commits.length, 'commit')} loaded · ${scopeText(scope)}${page.nextCursor ? ' · More history available' : ''}${page.shallow ? ' · Shallow checkout' : ''}`;
 }
@@ -685,7 +686,7 @@ function graphFilters(state: State, view: FilterView, options: string[]) {
   const changed = found ? found.changed : state.changed;
   const error = parseGraphSearch(query)?.error ?? '';
   const status = filterStatus(state, error, scope);
-  const next = !found || changed || error ? emptyHtml : searchAction(found);
+  const next = !found || changed ? emptyHtml : searchAction(found);
   const desktop = globalThis.matchMedia?.(WIDE_LAYOUT).matches ?? true;
   const active = Number(Boolean(query)) + Number(Boolean(type));
   // Clear filter leaves the History scope alone, so only the Filters count includes it.

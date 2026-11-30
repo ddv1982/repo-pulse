@@ -160,7 +160,7 @@ test('Git Graph shows a merged branch and exact CI links alongside the Activity 
   await expect.poll(shown).toEqual([`commit-${head}`]);
   // Invalid search text leaves the Type filter applied.
   await search.fill(`people:${Array.from({ length: 13 }, (_, i) => `Person ${i}`).join(', ')}`);
-  await expect(page.getByText('Enter up to 12 names and 300 characters in People.')).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: /Enter up to 12 names and 300 characters in People\..*1 match/s })).toBeVisible();
   await expect.poll(shown).toEqual([`commit-${head}`]);
   await search.fill('');
   // The filters last for the browser session, as Activity's do.
