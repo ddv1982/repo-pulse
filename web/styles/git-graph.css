@@ -256,9 +256,7 @@
 }
 .graph-filter-bar {
   margin-bottom: 0;
-}
-.graph-search .filter-actions {
-  margin-block: var(--space-2);
+  padding-block: var(--space-2);
 }
 .graph-match-status:not(:empty) {
   color: var(--foreground-soft);

@@ -544,3 +544,78 @@ test('widening past 640px with the Git Graph Filters button focused moves focus 
   await expect(page.locator('#graph-filters-toggle')).toBeHidden();
   await expect(page.locator('#graph-search')).toBeFocused();
 });
+
+test('saved filters sit at the end of the filter row on Activity and Git Graph, after the filters they save', async t => {
+  const { repo, checkoutGit } = checkoutFixture(cleanupStack(t));
+  const store = createStore();
+  defer(t, () => store.close());
+  store.saveRepo(repo);
+  const url = await listen(t, testApp({ store, checkoutGit }));
+  const page = await openPage(t, { key: TEST_KEY });
+  // Where the filter controls wrap, the saved filter controls come after all of them on screen, as in keyboard order.
+  const expectAfterFilters = async (label: string) => {
+    await page.setViewportSize({ width: 800, height: 800 });
+    const after = await page.evaluate(() => {
+      const first = document.querySelector('.saved-filters')?.firstElementChild?.getBoundingClientRect();
+      const controls = [...document.querySelectorAll('.filters-box .toolbar :is(input, select, button)')].map(control =>
+        control.getBoundingClientRect(),
+      );
+      return Boolean(
+        first && controls.every(box => box.bottom <= first.top + 1 || (Math.abs(box.top - first.top) < 2 && box.right <= first.left)),
+      );
+    });
+    assert.ok(after, `${label}: saved filters follow every filter control at 800px`);
+    await page.setViewportSize({ width: 1280, height: 800 });
+  };
+  for (const [route, search] of [
+    ['activity', '#feed-search'],
+    ['graph', '#graph-search'],
+  ] as const) {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`${url}/#${route}`);
+    await expect(page.locator(search)).toBeVisible();
+    const save = page.getByRole('button', { name: 'Save filter…' });
+    await expect(save).toBeVisible();
+    await expectAfterFilters(`${route}, untouched`);
+    const [field, button] = await Promise.all([page.locator(search).boundingBox(), save.boundingBox()]);
+    assert.ok(field && button);
+    assert.ok(button.x > field.x + field.width, `${route}: Save filter follows the search box`);
+    assert.ok(Math.abs(button.y - field.y) < 2, `${route}: Save filter lines up with the search box`);
+    // Keyboard order follows the layout: the search box comes before Save filter.
+    const order = await page.evaluate(selector => {
+      const field = document.querySelector(selector);
+      const button = [...document.querySelectorAll('button')].find(element => element.textContent === 'Save filter…');
+      return Boolean(field && button && field.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING);
+    }, search);
+    assert.ok(order, `${route}: Save filter follows the search box in keyboard order`);
+    // A saved filter's list opens leftward from the end of the row, so it stays on screen.
+    await page.locator(search).fill('initial');
+    await save.click();
+    await page.getByRole('textbox', { name: 'Filter name' }).fill(`Saved on ${route}`);
+    await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click();
+    await page.locator('#saved-filter-toggle').click();
+    const panel = await page.locator('#saved-filter-panel').boundingBox();
+    assert.ok(panel && panel.x >= 0 && panel.x + panel.width <= 1280, `${route}: the saved filter list stays on screen`);
+    await capture(page, `saved-filters-${route}-wide.png`);
+    await page.keyboard.press('Escape');
+    await page.locator(search).fill('initial, changed');
+    await expect(page.getByRole('button', { name: /^Update/ })).toBeVisible();
+    await expectAfterFilters(`${route}, with a modified saved filter`);
+    await page.getByRole('button', { name: 'More saved filter actions' }).click();
+    await page.getByRole('menuitem', { name: 'Stop using filter' }).click();
+    await expectAfterFilters(`${route}, after stopping the saved filter`);
+    await capture(page, `saved-filters-${route}-800.png`);
+    // On a phone the collapsed filters leave Save filter beside the Filters button, on the same line.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator(search)).toBeHidden();
+    await expect(save).toBeVisible();
+    // The saved filter controls start beside Filters; with longer text they can continue on the next line.
+    const [toggle, first] = await Promise.all([
+      page.locator(`#${route}-filters-toggle`).boundingBox(),
+      page.locator('.saved-filters button').first().boundingBox(),
+    ]);
+    const middle = (box: { y: number; height: number }) => box.y + box.height / 2;
+    assert.ok(toggle && first && Math.abs(middle(toggle) - middle(first)) < 2, `${route}: saved filters line up with Filters`);
+    await capture(page, `saved-filters-${route}-phone.png`);
+  }
+});

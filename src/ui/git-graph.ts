@@ -807,7 +807,6 @@ function graphFilters(state: State, view: FilterView, options: string[]) {
     <div class="activity-filter-bar graph-filter-bar">
       <button class="btn filters-toggle" id="graph-filters-toggle" ${action('toggle-graph-filters')} type="button"
         aria-expanded="${open}" aria-controls="graph-filters">Filters${count ? ` · ${count}` : ''}</button>
-      ${renderSavedFilters(view.saved.list, view.savedFilterId, view.saved.modified, view.openMenu, savedFilterText)}
       <div class="filters-box" id="graph-filters" ${open ? emptyHtml : html`hidden`}>
         <div class="toolbar">${renderSearchInput('graph-search', 'Search commits', 'Search message, author, ref or SHA…', query, 'search-graph')}
           <div class="filter-actions">
@@ -821,6 +820,7 @@ function graphFilters(state: State, view: FilterView, options: string[]) {
           </div>
         </div>${renderSearchHelp('graph-search', 'author names')}
       </div>
+      ${renderSavedFilters(view.saved.list, view.savedFilterId, view.saved.modified, view.openMenu, savedFilterText)}
     </div>
     <div role="status" class="help graph-match-status">${status}</div>
   </div>`;
