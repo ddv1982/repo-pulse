@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { dirname, join } from 'node:path';
 import { checkoutFixture, git } from './fixtures/checkout.ts';
 import { fakeRequest, present } from './fixtures/typed.ts';
 import { layoutGitGraph } from '../src/git-graph.ts';
@@ -24,6 +25,7 @@ test('checkout history preserves Git order and all parents across pages', async 
   git(local, 'branch', '-D', 'feature');
   const first = await checkoutGit.history(repo, null);
   const cursor = present(first.nextCursor);
+  await assert.rejects(checkoutGit.history(repo, cursor, [], 'local'), { code: 'GRAPH_CHANGED' });
   const more = await checkoutGit.history(repo, cursor);
   const expected = git(local, 'log', '--topo-order', '--format=%H %P', 'main', 'origin/main').split('\n');
   const seen = [...first.commits, ...more.commits];
@@ -116,6 +118,66 @@ test('the graph snapshot hides raw Git failures', async t => {
     message: 'Git could not read commit refs for this checkout.',
     kind: 'conflict',
   });
+});
+
+test('deepening a shallow checkout changes the graph snapshot even when its refs stay put', async t => {
+  const { local, source, remote, repo, checkoutGit, advance } = checkoutFixture(t);
+  advance();
+  git(source, 'commit', '--allow-empty', '-m', 'Latest upstream commit');
+  git(source, 'push', 'origin', 'main');
+  const path = join(dirname(local), 'shallow');
+  git(dirname(local), 'clone', '--no-local', '--depth=1', remote, path);
+  const shallowRepo = { ...repo, localPath: path };
+  const before = await checkoutGit.history(shallowRepo, null);
+  const refs = git(path, 'show-ref');
+  git(path, 'fetch', '--deepen=1', 'origin');
+  const after = await checkoutGit.history(shallowRepo, null);
+  assert.equal(git(path, 'show-ref'), refs);
+  assert.equal(before.shallow, true);
+  assert.equal(after.shallow, true);
+  assert.equal(before.commits.length, 1);
+  assert.equal(after.commits.length, 2);
+  assert.notEqual(before.snapshot, after.snapshot);
+  assert.deepEqual(await checkoutGit.historySnapshot(shallowRepo), { snapshot: after.snapshot });
+});
+
+test('older history searches four pages at a time and ignores a response after stopping', async () => {
+  let reads = 0;
+  const next = (number: number) => stub<GitHistoryPage>({ snapshot: 'same', nextCursor: `page-${number}`, commits: [] });
+  const graph = createGitGraph({
+    read: async (_id, cursor, signal) => {
+      reads++;
+      if (cursor !== 'page-5') return next(reads);
+      assert.equal(signal.aborted, false);
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+      assert.equal(signal.aborted, true);
+      return next(reads);
+    },
+    render: () => {},
+  });
+  graph.select(stub<Repository>({ id: 'orders', localPath: '/src/orders' }));
+  await Promise.resolve();
+  await graph.searchOlder();
+  assert.equal(reads, 5);
+  assert.equal(graph.state.page?.nextCursor, 'page-5');
+  const pending = graph.searchOlder();
+  assert.equal(graph.state.scanning, true);
+  assert.equal(graph.stopSearch(), true);
+  await pending;
+  assert.equal(graph.state.loading, false);
+  assert.equal(graph.state.page?.nextCursor, 'page-5');
+});
+
+test('message bodies cannot exhaust the graph output limit and hide commit subjects', async t => {
+  const { local, repo } = checkoutFixture(t);
+  const checkoutGit = createCheckoutGit({
+    run: (path, args, options) => runGit(path, args, args[0] === 'log' ? { ...options, maxBuffer: 2048 } : options),
+  });
+  await runGit(local, ['commit', '--allow-empty', '-F', '-'], { input: `Searchable subject\n\n${'a'.repeat(4096)}\n` });
+  const page = await checkoutGit.history(repo, null);
+  assert.equal(page.commits[0]?.subject, 'Searchable subject');
+  assert.ok(page.commits[0]?.authorEmail);
+  assert.equal(page.commits[0]?.body, undefined);
 });
 
 test('the graph takes a stored default branch as its base only when it is a full refs/heads/ name', async t => {

@@ -468,6 +468,7 @@ export type GitHistoryActivity = {
 };
 
 export type GitHistorySnapshot = { snapshot: string };
+export type GitGraphScope = 'checkout' | 'local';
 
 /**
  * A ref the graph labels a commit with. `branch` names the watched branch a switch from this label would check out; it
@@ -487,7 +488,10 @@ export type GitHistoryPage = GitHistorySnapshot & {
     id: string;
     parents: string[];
     author: string;
+    authorEmail?: string;
     subject: string;
+    /** Omitted when Git's output limit prevents reading bodies for this page. */
+    body?: string;
     refs: GraphRef[];
     activity: GitHistoryActivity[];
   }[];
@@ -537,8 +541,8 @@ export const ROUTES = {
   'GET /api/repos/:id/checkout/status': route<CheckoutStatusResponse, undefined, 'fresh'>(200),
   'GET /api/repos/:id/checkout/branches': route<CheckoutBranchesResponse>(200),
   'POST /api/repos/:id/checkout': route<CheckoutUpdateResponse, CheckoutRequest>(200),
-  'GET /api/repos/:id/graph': route<GitHistoryPage, undefined, 'cursor'>(200),
-  'GET /api/repos/:id/graph/snapshot': route<GitHistorySnapshot>(200),
+  'GET /api/repos/:id/graph': route<GitHistoryPage, undefined, 'cursor' | 'scope'>(200),
+  'GET /api/repos/:id/graph/snapshot': route<GitHistorySnapshot, undefined, 'scope'>(200),
   'GET /api/repos/:id/pushes/:pushId/commits': route<PushCommitsResponse, undefined, 'skip'>(200),
   'GET /api/repos/:id/prs/:prId/review': route<PrReviewResponse>(200),
   'POST /api/demo/event': route<DemoEventResponse, Record<string, never>>(201),

@@ -4,7 +4,7 @@ import type { RouteBody, RouteKey, RouteParams, RouteQuery, RouteResponse } from
 /** A route's path parameters, query and body, each required only when the route has them. */
 type RequestInput<K extends RouteKey> = ([keyof RouteParams<K>] extends [never] ? {} : { params: RouteParams<K> }) &
   ([keyof RouteQuery<K>] extends [never] ? {} : { query?: RouteQuery<K> | URLSearchParams }) &
-  (RouteBody<K> extends undefined ? {} : { body: RouteBody<K> });
+  (RouteBody<K> extends undefined ? {} : { body: RouteBody<K> }) & { signal?: AbortSignal };
 
 const KEY_STORAGE = 'repo-pulse-access-key';
 
@@ -57,9 +57,10 @@ export async function request<K extends RouteKey>(
   route: K,
   ...[input]: {} extends RequestInput<K> ? [input?: RequestInput<K>] : [input: RequestInput<K>]
 ): Promise<RouteResponse<K>> {
-  const given: RouteTarget & { body?: unknown } = input ?? {};
+  const given: RouteTarget & { body?: unknown; signal?: AbortSignal } = input ?? {};
   const { method, url } = routeUrl(route, given);
   const body = given.body;
+  const timeout = AbortSignal.timeout(45000);
   const response = await fetch(url, {
     method,
     headers: {
@@ -67,7 +68,7 @@ export async function request<K extends RouteKey>(
       'X-Repo-Pulse-Key': accessKey,
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    signal: AbortSignal.timeout(45000),
+    signal: given.signal ? AbortSignal.any([timeout, given.signal]) : timeout,
   });
   // The body is the route's JSON, typed by the route map in src/contract.ts; an error status carries an ErrorResponse.
   let value: unknown;
