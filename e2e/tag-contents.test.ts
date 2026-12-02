@@ -7,7 +7,7 @@ import { createStore } from '../server/store.ts';
 import { readUrl } from '../server/azure-reads.ts';
 import { testApp } from '../test/fixtures/app.ts';
 import { TEST_KEY } from '../test/fixtures/access.ts';
-import { capture, defer, listen, openPage } from './fixtures/app.ts';
+import { capture, defer, gate, listen, openPage } from './fixtures/app.ts';
 
 const release = 'refs/tags/v1.2.3';
 const previous = 'refs/tags/v1.2.2';
@@ -48,6 +48,7 @@ test('tag detail compares pinned Azure commits and pages changed files independe
     entities: [ref(release, moved), ref(previous, base), ref(divergent, branch)],
   });
   const requests: string[] = [];
+  const snapshot = gate(t, 'The tag snapshot');
   let failedFilePage = false;
   let defaultBranch = 'refs/heads/main';
   const provider = createAzureClient({
@@ -67,6 +68,7 @@ test('tag detail compares pinned Azure commits and pages changed files independe
         if (read.resource === 'connectiondata') return {};
         if (read.resource === 'annotatedtags') {
           assert.ok(path.endsWith(`/annotatedtags/${originalTag}`));
+          await snapshot.opened;
           return { objectId: originalTag, taggedObject: { objectId: target, objectType: 'commit' } };
         }
         if (read.resource === 'refs') {
@@ -118,6 +120,13 @@ test('tag detail compares pinned Azure commits and pages changed files independe
   await expect(load).toBeVisible();
   assert.deepEqual(requests, [], 'opening the ordinary detail does not read remote Git data');
   await load.click();
+  await expect(details.getByText('Resolving the recorded tag revision…')).toBeVisible();
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+  const branchResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/activity/release-event/tag/branch');
+  snapshot.release();
+  assert.ok((await branchResponse).ok(), 'the comparison completes after leaving the tag detail');
+  await page.goBack();
   const picker = details.getByRole('combobox', { name: 'Compare with' });
   await expect(picker).toHaveValue(previous);
   await expect(details.getByText('Fix release mapping')).toBeVisible();

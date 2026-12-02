@@ -141,7 +141,7 @@ export function createTagContentsController({ ui, request, renderPage }: Shell) 
           model.snapshot = { error: errorText(error) };
         }
         update(model);
-        if (model === shown()) {
+        if (model === view) {
           void loadBranch(model);
           void loadCommits(model);
         }
