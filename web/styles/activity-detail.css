@@ -100,6 +100,36 @@
   gap: var(--space-2);
   flex-wrap: wrap;
 }
+
+.tag-contents {
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.tag-snapshot p {
+  margin: 0 0 var(--space-2);
+}
+.tag-base,
+.tag-list {
+  margin-top: var(--space-3);
+}
+.tag-base select {
+  max-width: 100%;
+}
+.tag-list h3 {
+  margin: 0 0 var(--space-1-5);
+  font-size: var(--text-sm);
+}
+.tag-list .detail-list {
+  margin-bottom: var(--space-2);
+}
+.tag-list .detail-list li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.tag-list .detail-list .chip {
+  text-transform: capitalize;
+}
 .detail-facts dl {
   margin: 0;
   display: grid;

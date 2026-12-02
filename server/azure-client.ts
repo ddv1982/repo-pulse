@@ -3,6 +3,8 @@ import { safeAzureUrl } from '../src/events.ts';
 import { cliError } from './azure-cli.ts';
 import { azureRead, type AzureArea, type AzureRead, type AzureResource } from './azure-reads.ts';
 import { isRecord, readRecord, recordId, unreadableField } from './azure-records.ts';
+import { objectId, tagFilesOf } from './azure-tag-records.ts';
+import { isAppError } from './errors.ts';
 import type {
   AzureRepo,
   AzureStream,
@@ -13,6 +15,8 @@ import type {
   PageCursor,
   ConnectionStatus,
   PullRequestReview,
+  PushCommit,
+  TagPage,
 } from '../src/contract.ts';
 
 /**
@@ -227,7 +231,82 @@ export function createAzureClient({ cli, now = Date.now }: { cli?: AzureClientCl
     });
     return shared ? cached(JSON.stringify(request), () => cli.read(request), 45_000) : cli.read(request);
   };
+  const range = (repo: AzureRepo, base: string, target: string, skip: number) =>
+    invoke(repo, 'git', 'commits', {
+      'searchCriteria.$top': PAGE,
+      'searchCriteria.$skip': skip,
+      'searchCriteria.compareVersion.version': target,
+      'searchCriteria.compareVersion.versionType': 'commit',
+      'searchCriteria.itemVersion.version': base,
+      'searchCriteria.itemVersion.versionType': 'commit',
+    });
   return {
+    /** Resolve immutable object IDs without reading the current value of a historical tag name. */
+    async tagCommit(repo: AzureRepo, object: string): Promise<{ commit: string } | { unavailable: string }> {
+      let candidate = object;
+      const visited = new Set<string>();
+      while (visited.size < 8 && !visited.has(candidate)) {
+        visited.add(candidate);
+        try {
+          const commit = await invoke(repo, 'git', 'commits', { changeCount: 0 }, { commitId: candidate }, true);
+          if (objectId(fieldOf(commit, 'commitId')) !== candidate)
+            throw cliError('INVALID_RESPONSE', 'Azure returned a different commit than requested.');
+          return { commit: candidate };
+        } catch (error) {
+          if (!isAppError(error, 'not-found')) throw error;
+        }
+        let tag;
+        try {
+          tag = await invoke(repo, 'git', 'annotatedtags', {}, { objectId: candidate }, true);
+        } catch (error) {
+          if (!isAppError(error, 'not-found')) throw error;
+          return { unavailable: 'The recorded Git object is unavailable in Azure DevOps or does not point to a commit.' };
+        }
+        const tagged = fieldOf(tag, 'taggedObject');
+        const type = fieldOf(tagged, 'objectType');
+        const next = objectId(fieldOf(tagged, 'objectId'));
+        if (objectId(fieldOf(tag, 'objectId')) !== candidate || !next || typeof type !== 'string')
+          throw cliError('INVALID_RESPONSE', 'Azure returned an invalid annotated tag.');
+        if (type.toLowerCase() === 'commit') return { commit: next };
+        if (type.toLowerCase() !== 'tag') return { unavailable: 'The recorded tag points to a Git object other than a commit.' };
+        candidate = next;
+      }
+      return { unavailable: 'The recorded tag could not be resolved to a commit.' };
+    },
+    async tagBranchTip(repo: AzureRepo, ref: string) {
+      const raw = await invoke(repo, 'git', 'refs', { filter: ref.slice('refs/'.length) });
+      const page = pageOf(raw, everyItem, noField, { mode: 'token' });
+      return objectId(
+        fieldOf(
+          page.items.find(item => fieldOf(item, 'name') === ref),
+          'objectId',
+        ),
+      );
+    },
+    async tagFiles(repo: AzureRepo, base: string, target: string, skip: number, limit = PAGE) {
+      if (base === target) return { comparison: { base, target, common: base, ahead: 0, behind: 0 }, items: [], nextSkip: null };
+      const raw = await invoke(repo, 'git', 'diffs', {
+        baseVersion: base,
+        baseVersionType: 'commit',
+        targetVersion: target,
+        targetVersionType: 'commit',
+        diffCommonCommit: 'false',
+        $top: limit,
+        $skip: skip,
+      });
+      return tagFilesOf(raw, base, target, skip);
+    },
+    async tagCommits(repo: AzureRepo, base: string, target: string, skip: number): Promise<TagPage<PushCommit>> {
+      if (base === target) return { items: [], nextSkip: null };
+      const page = pageOf(await range(repo, base, target, skip), everyItem, noField, { mode: 'skip', skip });
+      const items = page.items.map(item => {
+        const commitId = objectId(fieldOf(item, 'commitId'));
+        if (!commitId) throw cliError('INVALID_RESPONSE', 'Azure returned an invalid commit in the comparison.');
+        const comment = textOf(fieldOf(item, 'comment'));
+        return { commitId, ...(comment !== undefined ? { comment } : {}) };
+      });
+      return { items, nextSkip: page.nextCursor?.skip ?? null };
+    },
     async checkConnection(organization?: string, repository?: AzureRepo): Promise<ConnectionStatus> {
       const result: ConnectionStatus = {
         available: true,
@@ -527,14 +606,7 @@ export function createAzureClient({ cli, now = Date.now }: { cli?: AzureClientCl
         current = newSha.toLowerCase();
       if (/^0+$/.test(old) || /^0+$/.test(current) || old === current) return { items: [], nextCursor: null };
       // Azure walks from compareVersion until itemVersion, so the old tip is compared against the new one.
-      const raw = await invoke(repo, 'git', 'commits', {
-        'searchCriteria.$top': PAGE,
-        'searchCriteria.$skip': 0,
-        'searchCriteria.compareVersion.version': old,
-        'searchCriteria.compareVersion.versionType': 'commit',
-        'searchCriteria.itemVersion.version': current,
-        'searchCriteria.itemVersion.versionType': 'commit',
-      });
+      const raw = await range(repo, current, old, 0);
       const page = pageOf(raw, everyItem, noField, { mode: 'skip' });
       if (
         page.items.some(item => {

@@ -9,6 +9,7 @@ import { createCommands } from './ui/commands.ts';
 import { createConfirmation } from './ui/confirm.ts';
 import { createConnectionController, renderConnectionStatus } from './ui/connection.ts';
 import { createDetailController } from './ui/detail-controller.ts';
+import { createTagContentsController } from './ui/tag-contents-controller.ts';
 import { anyDialogOpen } from './ui/dialog.ts';
 import { localDay } from './ui/format.ts';
 import { required } from './ui/dom.ts';
@@ -118,6 +119,7 @@ const checkoutPanel = createCheckoutPanel({
   onMutation: id => graph.checkoutChanged(id),
 });
 const detail = createDetailController(shell, currentView);
+const tags = createTagContentsController(shell);
 const activity = createActivityController(shell, () => refresh.resetActivity());
 const repositories = createRepositoriesController(shell, { menus, checkouts: () => checkoutPanel.snapshots });
 const view = createBrowserView({
@@ -176,6 +178,7 @@ function renderOptions() {
     showRelated: Boolean(ui.relatedCi),
     matchingIds: navigation.matchingIds,
     commits: detail.loaded(),
+    tagContents: tags.shown(),
     feedCommits: detail.feedCommits,
     ...(ui.route === 'graph' ? { graph: graph.render() } : {}),
     checkouts: checkoutPanel.snapshots,
@@ -213,6 +216,7 @@ const actions: Actions<ActionName> = {
     remove: id => request('DELETE /api/graph-filters/:id', { params: { id } }),
   }),
   ...detail.actions,
+  ...tags.actions,
   ...graph.actions,
   ...repositories.actions,
   ...createCheckoutActions({
@@ -230,6 +234,7 @@ const actions: Actions<ActionName> = {
       activity.seen.forgetUndo();
       feedback.hideUndo();
       detail.forgetCommits();
+      tags.clear();
     },
   }),
   ...createHeaderActions(shell, { header, renderHeader: () => view.renderHeader(refresh.state, ui) }),

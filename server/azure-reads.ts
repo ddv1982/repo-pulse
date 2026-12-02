@@ -5,7 +5,7 @@
 import { normalizeOrganization } from './repositories.ts';
 
 /** Route values by name: the project, repository, pull request or commit a read is about. */
-type Route = { project?: string; repositoryId?: string; pullRequestId?: string; commitId?: string };
+type Route = { project?: string; repositoryId?: string; pullRequestId?: string; commitId?: string; objectId?: string };
 
 /** A route value that is not one non-empty path segment. `.` and `..` would make URL parsing move up the path. */
 export class InvalidRoute extends Error {}
@@ -24,6 +24,8 @@ const READS = {
     refs: (route: Route) => `${repositoryPath(route)}/refs`,
     pullrequests: (route: Route) => `${repositoryPath(route)}/pullrequests`,
     commits: (route: Route) => `${repositoryPath(route)}/commits${route.commitId !== undefined ? `/${segment(route.commitId)}` : ''}`,
+    diffs: (route: Route) => `${repositoryPath(route)}/diffs/commits`,
+    annotatedtags: (route: Route) => `${repositoryPath(route)}/annotatedtags/${segment(route.objectId)}`,
     pullrequestthreads: (route: Route) => `${repositoryPath(route)}/pullRequests/${segment(route.pullRequestId)}/threads`,
   },
   build: { builds: (route: Route) => `${segment(route.project)}/_apis/build/builds` },

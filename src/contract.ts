@@ -438,6 +438,15 @@ export type ConnectionResponse = ConnectionStatus;
 export type PushCommit = { commitId: string; comment?: string };
 /** GET /api/repos/:id/pushes/:pushId/commits. */
 export type PushCommitsResponse = { items: PushCommit[]; nextCursor: PageCursor | null; message?: string };
+
+export type TagRevision = { name: string; commit: string };
+export type TagFile = { path: string; change: string; previousPath?: string };
+export type TagComparison = { base: string; target: string; common: string | null; ahead: number; behind: number };
+export type TagPage<T> = { items: T[]; nextSkip: number | null };
+export type TagFiles = TagPage<TagFile> & { comparison: TagComparison };
+export type TagContents =
+  { unavailable: string } | { target: TagRevision; bases: string[]; suggested: { name: string; files: TagFiles } | null };
+export type TagBranch = { name: string; comparison: TagComparison } | { unavailable: string };
 /** GET /api/repos/:id/prs/:prId/review. */
 export type PrReviewResponse = PullRequestReview & { message?: string };
 /** POST /api/repos/:id/backfill. */
@@ -546,6 +555,11 @@ export const ROUTES = {
   'GET /api/activity': route<ActivityPage, undefined, ActivityScopeQuery | 'view' | 'limit' | 'cursor'>(200),
   'GET /api/activity/unseen': route<{ ids: string[] }, undefined, ActivityScopeQuery | 'through'>(200),
   'GET /api/activity/:id': route<EventResponse, undefined, 'ci'>(200),
+  'GET /api/activity/:id/tag': route<TagContents>(200),
+  'GET /api/activity/:id/tag/base': route<TagRevision, undefined, 'ref'>(200),
+  'GET /api/activity/:id/tag/branch': route<TagBranch, undefined, 'target'>(200),
+  'GET /api/activity/:id/tag/files': route<TagFiles, undefined, 'target' | 'base' | 'skip'>(200),
+  'GET /api/activity/:id/tag/commits': route<TagPage<PushCommit>, undefined, 'target' | 'base' | 'skip'>(200),
   'POST /api/activity-filters': route<SavedActivityFilter, { name: string; filters: ActivityFilters }>(201),
   'PATCH /api/activity-filters/:id': route<SavedActivityFilter, { name: string } | { filters: ActivityFilters }>(200),
   'DELETE /api/activity-filters/:id': route<OkResponse>(200),

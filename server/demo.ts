@@ -364,4 +364,16 @@ export const demoProvider = {
   async completedCheckoutPulls(): Promise<never[]> {
     return [];
   },
+  async tagCommit() {
+    return { unavailable: 'Demo tags do not have an Azure DevOps snapshot.' };
+  },
+  async tagBranchTip() {
+    return undefined;
+  },
+  async tagFiles(): Promise<never> {
+    throw notInDemo('Demo tags do not have file comparisons.');
+  },
+  async tagCommits(): Promise<never> {
+    throw notInDemo('Demo tags do not have commit comparisons.');
+  },
 } satisfies AppProvider;

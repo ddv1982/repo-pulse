@@ -117,6 +117,7 @@ type RenderOptions = {
   showRelated?: boolean;
   matchingIds?: string[] | undefined;
   commits: import('./activity-detail.ts').LoadedView | undefined;
+  tagContents?: import('./tag-contents-controller.ts').TagContentsView | undefined;
   feedCommits?: ReadonlyMap<string, import('./activity-detail.ts').CommitsView>;
   graph?: SafeHtml;
   checkouts: Record<string, import('./checkout.ts').CheckoutSnapshot>;
@@ -160,6 +161,7 @@ export function createBrowserView({
       showRelated = false,
       matchingIds,
       commits,
+      tagContents,
       feedCommits,
       graph,
       checkouts,
@@ -187,7 +189,15 @@ export function createBrowserView({
         else
           setHtml(
             page,
-            renderDetail(view, state, commits, { returnUnseenOnly, returnToGraph, showRelated, matchingIds, checkouts, groups: ui.groups }),
+            renderDetail(view, state, commits, {
+              returnUnseenOnly,
+              returnToGraph,
+              showRelated,
+              matchingIds,
+              checkouts,
+              groups: ui.groups,
+              tagContents,
+            }),
           );
         break;
       }
