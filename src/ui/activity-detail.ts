@@ -26,6 +26,8 @@ import { activityHref } from './navigation.ts';
 import type { ActivityEvent, ActivityItem, EventData } from '../activity.ts';
 import type { HtmlValue } from './format.ts';
 import type { StateResponse, PushCommitsResponse, PrReviewResponse, EventResponse } from '../contract.ts';
+import { renderTagContents } from './tag-contents.ts';
+import type { TagContentsView } from './tag-contents-controller.ts';
 import { action } from './actions.ts';
 
 export type Repo = StateResponse['repos'][number];
@@ -280,6 +282,7 @@ export function renderDetail(
     returnUnseenOnly = false,
     returnToGraph = false,
     showRelated = false,
+    tagContents,
     matchingIds,
     checkouts,
     groups = new Map(),
@@ -287,6 +290,7 @@ export function renderDetail(
     returnUnseenOnly?: boolean;
     returnToGraph?: boolean;
     showRelated?: boolean;
+    tagContents?: TagContentsView | undefined;
     matchingIds?: string[] | undefined;
     checkouts?: Record<string, import('./checkout.ts').CheckoutSnapshot>;
     /** Which disclosures the reader opened; none before the reader chooses. */
@@ -307,7 +311,8 @@ export function renderDetail(
   const branch = !state.demo && repo?.localPath ? activityBranch(event) : null;
   const checkoutBar = branch ? renderCheckoutBar(event.repoId, checkouts?.[event.repoId], branch) : emptyHtml;
   return html`<div class="crumb">${back}<span>${repo?.name}</span></div><section class="card">${detailHead(record, repo, activityTitle(record), matching)}${checkoutBar}
-    ${detailData(record, repo, data, fields, pushId, commits, related, showRelated, groups)}</section>`;
+    ${detailData(record, repo, data, fields, pushId, commits, related, showRelated, groups)}
+    ${event.kind === 'tag' && repo ? renderTagContents(repo.webUrl, tagContents) : emptyHtml}</section>`;
 }
 
 export function renderCommits(commits: CommitsView) {

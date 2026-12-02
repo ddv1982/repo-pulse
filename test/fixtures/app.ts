@@ -19,6 +19,10 @@ export const availableProvider: AppProvider = {
   pushCommits: notInThisTest('pushCommits'),
   resolveRepository: notInThisTest('resolveRepository'),
   completedCheckoutPulls: notInThisTest('completedCheckoutPulls'),
+  tagCommit: notInThisTest('tagCommit'),
+  tagBranchTip: notInThisTest('tagBranchTip'),
+  tagFiles: notInThisTest('tagFiles'),
+  tagCommits: notInThisTest('tagCommits'),
 };
 
 /** The app over a test's store, with an idle sync, an available Azure CLI and the test access key unless it passes others. */

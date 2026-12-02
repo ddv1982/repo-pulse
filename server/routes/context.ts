@@ -10,7 +10,15 @@ import type { Discovery, FoldersResponse, RefreshStatus, SyncEngineStatus } from
 /** The Azure reads the routes make. Live mode passes the Azure client and demo mode passes demoProvider. */
 export type AppProvider = Pick<
   AzureProvider,
-  'checkConnection' | 'prReview' | 'pushCommits' | 'resolveRepository' | 'completedCheckoutPulls'
+  | 'checkConnection'
+  | 'prReview'
+  | 'pushCommits'
+  | 'resolveRepository'
+  | 'completedCheckoutPulls'
+  | 'tagCommit'
+  | 'tagBranchTip'
+  | 'tagFiles'
+  | 'tagCommits'
 >;
 
 /**

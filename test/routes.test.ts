@@ -111,6 +111,39 @@ test('the unread lookup is not read as an activity ID', async t => {
   assert.ok(Array.isArray((await response.json()).ids));
 });
 
+test('a deleted tag opens its recorded commit and rejects a different comparison target', async t => {
+  const deleted = 'a'.repeat(40);
+  const replacement = 'b'.repeat(40);
+  const name = 'refs/tags/maintenance';
+  const { send, store } = await app(t, {
+    provider: stub<AzureProvider>({
+      tagCommit: async (_repo, object) => {
+        assert.equal(object, deleted);
+        return { commit: object };
+      },
+    }),
+  });
+  store.commitPage({
+    repoId: 'demo-orders',
+    events: [
+      {
+        id: 'deleted-tag',
+        kind: 'tag',
+        repoId: 'demo-orders',
+        title: 'Tag deleted',
+        time: '2026-01-01T10:00:00Z',
+        data: { name, change: 'deleted', oldObjectId: deleted, newObjectId: '0'.repeat(40) },
+      },
+    ],
+    entities: [{ id: name, type: 'ref', data: { active: true, objectId: replacement, peeledObjectId: 'c'.repeat(40) } }],
+  });
+  const response = await send('GET', '/api/activity/deleted-tag/tag');
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { target: { name, commit: deleted }, bases: [], suggested: null });
+  const conflict = await send('GET', `/api/activity/deleted-tag/tag/files?target=${replacement}&base=${deleted}`);
+  assert.equal(conflict.status, 409);
+});
+
 test('the server refuses route handlers that do not cover the route map exactly', () => {
   const handlers = Object.fromEntries(Object.keys(ROUTES).map(key => [key, () => ({})])) as unknown as Handlers;
   assert.doesNotThrow(() => createRouter(handlers));

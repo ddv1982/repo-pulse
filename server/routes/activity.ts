@@ -1,11 +1,12 @@
 import { invalid, notFound } from '../errors.ts';
 import type { Handlers } from '../http.ts';
 import type { AppContext } from './context.ts';
+import { tagContentsRoutes } from './tag-contents.ts';
 
 const isStringList = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === 'string');
 
 /** The Activity page, its unread lookup, one item's detail, Seen marks, and the Azure reads a detail asks for. */
-export function activityRoutes({ store, provider }: AppContext) {
+export function activityRoutes({ store, provider, demo }: AppContext) {
   function activityScope(query: URLSearchParams) {
     const repoIdList = query.get('repoIds');
     const requested = repoIdList !== null ? repoIdList.split(',').filter(Boolean) : undefined;
@@ -19,6 +20,7 @@ export function activityRoutes({ store, provider }: AppContext) {
     };
   }
   return {
+    ...tagContentsRoutes({ store, provider, demo }),
     'GET /api/activity': ({ query }) => {
       const cursor = query.get('cursor') || undefined;
       const view = query.get('view') || 'all';
