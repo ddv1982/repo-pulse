@@ -172,7 +172,7 @@ const sameRepoPr = ({ data }: ActivityEvent) =>
 
 /**
  * The newest live snapshot that moved an open PR to another known source commit without another milestone. Only it
- * keeps the highlight, so the PR has one revision row with its current data, and none once it is draft or closed.
+ * keeps the highlight, so the PR has one revision row with its current data. A draft or closed state since then clears it.
  */
 function newestRevision(history: Entry[], skip: (entry: Entry) => boolean) {
   let previous: ActivityEvent | undefined;
@@ -184,9 +184,10 @@ function newestRevision(history: Entry[], skip: (entry: Entry) => boolean) {
     const after = sha(event.data?.sourceCommit);
     if (!event.imported && openPr(event) && sameRepoPr(event) && before && after && before !== after && !prReason(event, previous))
       newest = entry;
+    else if (!openPr(event)) newest = undefined;
     previous = event;
   }
-  return openPr(history.at(-1)?.event) ? newest : undefined;
+  return newest;
 }
 
 function landingPushes(entries: Entry[], landings: Map<string, Entry>) {

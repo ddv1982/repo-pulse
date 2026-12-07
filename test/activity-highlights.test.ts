@@ -575,10 +575,16 @@ test('revisions stay quiet without a known source change, yield to milestones an
     pr('merged-5', 12, { pullRequestId: 5, sourceCommit: 'bbb', status: 'completed' }),
     { ...pr('fork-base', 13, { pullRequestId: 6, sourceCommit: 'aaa', fork: { repository: 'elsewhere' } }), imported: true },
     pr('fork-push', 14, { pullRequestId: 6, sourceCommit: 'bbb', fork: { repository: 'elsewhere' } }),
+    pr('live-7', 15, { pullRequestId: 7, sourceCommit: 'aaa' }),
+    pr('pushed-7', 16, { pullRequestId: 7, sourceCommit: 'bbb' }),
+    pr('draft-7', 17, { pullRequestId: 7, sourceCommit: 'bbb', isDraft: true }),
+    pr('ready-7', 18, { pullRequestId: 7, sourceCommit: 'bbb' }),
   ]);
   assert.deepEqual(
     store.queryActivity().items.map(item => [item.id, item.highlight]),
     [
+      ['ready-7', 'review-ready'],
+      ['live-7', 'review-ready'],
       ['fork-base', 'open'],
       ['merged-5', 'merged'],
       ['live-5', 'review-ready'],
