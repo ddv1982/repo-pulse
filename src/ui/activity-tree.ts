@@ -1,5 +1,4 @@
 import { emptyHtml, html } from './format.ts';
-import { tagGlyph } from './icons.ts';
 import type { TreeRow, TreeLine, TreeFork } from '../activity-tree.ts';
 import { disclosure, type Groups } from './groups.ts';
 import { action } from './actions.ts';
@@ -36,7 +35,6 @@ function join(other: TreeLine, node: TreeRow['node'], color: string, assumed = f
 /** Every marker stays inside its lane, PITCH wide: the cell clips what leaves it. */
 function marker(node: TreeRow['node'], color: string) {
   const at = html`cx="${x(node.slot)}" cy="0"`;
-  if (node.shape === 'tag') return html`<g class="tag-mark" transform="translate(${x(node.slot) - 5} -5) scale(0.4167)">${tagGlyph}</g>`;
   if (node.shape === 'ci') return html`<rect class="${color} ci-node" x="${x(node.slot) - 3}" y="-3" width="6" height="6" rx="1"/>`;
   if (node.shape === 'ring' || node.shape === 'draft')
     return html`<circle class="${color} hole${node.shape === 'draft' ? ' draft-ring' : ''}" ${at} r="3.75"/>`;
@@ -44,8 +42,9 @@ function marker(node: TreeRow['node'], color: string) {
   return html`<circle class="${color} dot" ${at} r="3.75"/>`;
 }
 
-function isDetachedPr({ node, forkFrom, mergeFrom }: TreeRow) {
-  return (node.shape === 'ring' || node.shape === 'draft') && !node.up && !node.down && !forkFrom && !mergeFrom;
+/** A row that no lane, fork or merge connects to. It draws no marker unless it is an alert. */
+function isDetached({ node, forkFrom, mergeFrom }: TreeRow) {
+  return !node.up && !node.down && !forkFrom && !mergeFrom;
 }
 
 /**
@@ -56,7 +55,7 @@ export function renderTreeCell(row: TreeRow, tone: string) {
   const { node, forkFrom, mergeFrom } = row;
   return html`<svg class="tree" aria-hidden="true" focusable="false"><g>${row.through.map(line => segment({ ...line, up: true, down: true }, 0))}${segment(node, 0)}${
     forkFrom ? join(forkFrom, node, lane(node.color), forkFrom.evidence === 'pr') : emptyHtml
-  }${mergeFrom ? join(mergeFrom, node, lane(mergeFrom.color)) : emptyHtml}${isDetachedPr(row) ? emptyHtml : marker(node, tone === 'crit' ? 'lane-crit' : lane(node.color))}</g></svg>`;
+  }${mergeFrom ? join(mergeFrom, node, lane(mergeFrom.color)) : emptyHtml}${isDetached(row) && tone !== 'crit' ? emptyHtml : marker(node, tone === 'crit' ? 'lane-crit' : lane(node.color))}</g></svg>`;
 }
 
 /**
@@ -102,4 +101,4 @@ export function forkText(fork: TreeFork | null) {
 
 /** The lane key under the feed, a disclosure whose state `groups` holds. */
 export const treeLegend = (groups: Groups) =>
-  html`<div class="activity-graph-guide"><details class="tree-guide" ${disclosure(groups, 'graph-key')}><summary ${action('toggle-group')} class="help">Activity lane key</summary><p class="help tree-legend"><span class="tree-key-item"><svg class="tree-key" aria-hidden="true" focusable="false"><path class="lane-none" d="M1 6H21"/></svg>Known fork point</span><span class="tree-key-item"><svg class="tree-key" aria-hidden="true" focusable="false"><path class="lane-none assumed" d="M1 6H21"/></svg>PR target, origin not checked</span><span class="tree-key-item"><svg class="tree-key ring" aria-hidden="true" focusable="false"><circle class="lane-none hole" cx="7" cy="6" r="4.1"/><circle class="lane-none" cx="7" cy="6" r="1.9"/></svg>Merge</span><span class="tree-key-item"><svg class="tree-key ring" aria-hidden="true" focusable="false"><circle class="lane-none hole" cx="7" cy="6" r="3.75"/></svg>Open PR</span><span class="tree-key-item"><svg class="tree-key ring" aria-hidden="true" focusable="false"><circle class="lane-none hole draft-ring" cx="7" cy="6" r="3.75"/></svg>Draft PR</span><span class="tree-key-item"><svg class="tree-key ring" aria-hidden="true" focusable="false"><rect class="lane-none ci-node" x="4" y="3" width="6" height="6" rx="1"/></svg>CI run</span><span class="tree-key-item"><svg class="tree-key ring" aria-hidden="true" focusable="false"><circle class="lane-none dot" cx="7" cy="6" r="3.75"/></svg>No branch line shown</span><span class="tree-note">Lanes connect nearby activity on a branch. Lines can pass rows of other branches.</span></p></details><a class="help" href="#graph">Open Git Graph</a></div>`;
+  html`<div class="activity-graph-guide"><details class="tree-guide" ${disclosure(groups, 'graph-key')}><summary ${action('toggle-group')} class="help">Activity lane key</summary><p class="help tree-legend"><span class="tree-key-item"><svg class="tree-key" aria-hidden="true" focusable="false"><path class="lane-none" d="M1 6H21"/></svg>Known fork point</span><span class="tree-key-item"><svg class="tree-key" aria-hidden="true" focusable="false"><path class="lane-none assumed" d="M1 6H21"/></svg>PR target, origin not checked</span><span class="tree-key-item"><svg class="tree-key ring" aria-hidden="true" focusable="false"><circle class="lane-none hole" cx="7" cy="6" r="4.1"/><circle class="lane-none" cx="7" cy="6" r="1.9"/></svg>Merge</span><span class="tree-key-item"><svg class="tree-key ring" aria-hidden="true" focusable="false"><circle class="lane-none hole" cx="7" cy="6" r="3.75"/></svg>Open PR</span><span class="tree-key-item"><svg class="tree-key ring" aria-hidden="true" focusable="false"><circle class="lane-none hole draft-ring" cx="7" cy="6" r="3.75"/></svg>Draft PR</span><span class="tree-key-item"><svg class="tree-key ring" aria-hidden="true" focusable="false"><rect class="lane-none ci-node" x="4" y="3" width="6" height="6" rx="1"/></svg>CI run</span><span class="tree-note">Lanes connect nearby activity on a branch. Lines can pass rows of other branches. Markers appear on rows connected by a lane, fork or merge, and on alerts.</span></p></details><a class="help" href="#graph">Open Git Graph</a></div>`;
