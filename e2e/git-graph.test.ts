@@ -704,3 +704,34 @@ test('a search shows the newest matches of any term, and an older match of anoth
   await expect(status).not.toContainText('Newest');
   await expect(page.getByRole('button', { name: 'Load older matches' })).toHaveCount(0);
 });
+
+test('Git Graph badges the open PR of the checked-out branch on its pushed head', async t => {
+  const { local, repo, checkoutGit } = checkoutFixture(cleanupStack(t));
+  git(local, 'switch', '-c', 'open-topic');
+  git(local, 'commit', '--allow-empty', '-m', 'Earlier open work');
+  const earlier = git(local, 'rev-parse', 'HEAD');
+  git(local, 'commit', '--allow-empty', '-m', 'Latest open work');
+  const tip = git(local, 'rev-parse', 'HEAD');
+  git(local, 'push', '--set-upstream', 'origin', 'open-topic');
+  const store = createStore();
+  defer(t, () => store.close());
+  store.saveRepo(repo);
+  const pr = (id: string, sourceCommit: string, time: string) => ({
+    id,
+    repoId: repo.id,
+    kind: 'pr' as const,
+    time,
+    title: 'PR 12 · Open topic',
+    data: { pullRequestId: 12, status: 'active', sourceRefName: 'refs/heads/open-topic', targetRefName: 'refs/heads/main', sourceCommit },
+  });
+  store.insertEvents([pr('open-earlier', earlier, '2026-11-20T09:00:00.000Z'), pr('open-tip', tip, '2026-11-21T09:00:00.000Z')]);
+  const url = await listen(t, testApp({ store, checkoutGit }));
+  const page = await openPage(t, { key: TEST_KEY });
+  await page.goto(`${url}/#graph`);
+  const badge = page.locator(`#commit-${tip}`).getByRole('link', { name: 'PR · Open PR' });
+  await expect(badge).toHaveAttribute('href', '#event/open-tip');
+  await expect(page.locator(`#commit-${earlier} .graph-link`)).toHaveCount(0);
+  await capture(page.locator(`#commit-${tip}`), 'graph-open-pr.png');
+  await badge.click();
+  await expect(page).toHaveURL(/#event\/open-tip$/);
+});
