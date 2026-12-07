@@ -819,3 +819,14 @@ test('an annotated tag pushed without its commit links through the cached ref of
   assert.equal(items.find(item => item.id === '32')?.ciHost, undefined);
   store.close();
 });
+
+test('a peeled commit cached after Highlights were read links the failed tag run on the next read', () => {
+  const store = createStore(':memory:', { highlights: true });
+  store.saveRepo(repo);
+  store.insertEvents([tagged('annotated', 1, 'v5.0.0', { newObjectId: 'b'.repeat(40) }), tagRun('41', 2, 'v5.0.0', 'c'.repeat(40))]);
+  assert.equal(store.queryActivity().items.find(item => item.id === '41')?.ciHost, undefined);
+  const data = { name: 'refs/tags/v5.0.0', objectId: 'b'.repeat(40), peeledObjectId: 'c'.repeat(40) };
+  store.commitPage({ repoId: repo.id, entities: [{ type: 'ref', id: data.name, data }] });
+  assert.equal(store.queryActivity().items.find(item => item.id === '41')?.ciHost, 'annotated');
+  store.close();
+});
