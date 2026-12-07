@@ -592,3 +592,38 @@ test('a branch failure on an unknown revision does not mute the first failure on
   assert.ok(!page.items.some(item => item.id === '1' || item.events.some(event => event.id === '1')));
   store.close();
 });
+
+test('a pre-merge branch failure stays in history behind the landing result once the PR merges', () => {
+  const store = createStore(':memory:', { highlights: true });
+  store.saveRepo(repo);
+  const branch = { sourceBranch: feature, reason: 'individualCI' };
+  store.insertEvents([
+    pr('ready', 1, { sourceCommit: 'head' }),
+    run('1', 2, 1, 'failed', 'head', branch),
+    pr('merge', 3, { status: 'completed', mergeCommit: 'landed' }),
+    run('2', 4, 1, 'succeeded', 'landed', { sourceBranch: main, reason: 'individualCI' }),
+  ]);
+  const merge = store.queryActivity().items.find(item => item.id === 'merge');
+  assert.deepEqual(
+    merge?.ciSummary?.results.map(({ run, tone }) => [run.id, tone]),
+    [['2', 'ok']],
+  );
+  assert.ok(merge?.relatedCi?.some(run => run.id === '1'));
+  store.close();
+});
+
+test('PR detail lists branch CI only while the PR was open', () => {
+  const store = createStore(':memory:', { highlights: true });
+  store.saveRepo(repo);
+  const branch = { sourceBranch: feature, reason: 'individualCI' };
+  store.insertEvents([
+    pr('ready', 1, { sourceCommit: 'head' }),
+    run('1', 2, 1, 'succeeded', 'head', branch),
+    pr('merge', 3, { status: 'completed', mergeCommit: 'landed' }),
+    run('2', 4, 1, 'failed', 'later', branch),
+  ]);
+  const related = ids(store.relatedActivity(store.getEvent('ready')!));
+  assert.ok(related.includes('1'));
+  assert.ok(!related.includes('2'));
+  store.close();
+});

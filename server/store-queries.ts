@@ -89,6 +89,8 @@ export function createStoreQueries({ q }: StoreDb, events: Pick<StoreEvents, 'hy
         AND (json_extract(pr.data,'$.data.pullRequestCreatedAt') IS NULL
           OR julianday(COALESCE(json_extract(e.data,'$.data.buildStartedAt'),e.time))
             >=julianday(json_extract(pr.data,'$.data.pullRequestCreatedAt')))
+        AND NOT EXISTS (SELECT 1 FROM pr closed WHERE json_extract(closed.data,'$.data.status') IN ('completed','abandoned')
+          AND julianday(closed.time)<julianday(COALESCE(json_extract(e.data,'$.data.buildStartedAt'),e.time)))
       WHERE ?
       UNION
       SELECT e.id FROM pr JOIN events e ON e.repo_id=? AND json_extract(e.data,'$.kind')='push'
