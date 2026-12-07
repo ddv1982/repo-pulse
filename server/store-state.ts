@@ -137,7 +137,8 @@ export function createStoreState({ q }: StoreDb) {
     // Highlights link a failed tag run through a ref's peeled commit for its exact tag object, so a change to either
     // must refresh them.
     const text = (value: unknown) => (typeof value === 'string' ? value.toLowerCase() : '');
-    const peel = (objectId: unknown, commit: unknown) => (text(commit) ? JSON.stringify([text(objectId), text(commit)]) : null);
+    const peel = (objectId: unknown, commit: unknown) =>
+      typeof commit === 'string' ? JSON.stringify([text(objectId), text(commit)]) : null;
     let repeel = false;
     for (const entity of entities) {
       if (entity.type === 'ref') {
