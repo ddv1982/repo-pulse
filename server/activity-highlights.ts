@@ -166,6 +166,9 @@ function recordPrHighlights(
 }
 
 const openPr = (event?: ActivityEvent) => event?.data?.status === 'active' && !event.data.isDraft;
+/** A PR whose source branch lives in the repository it targets, not in a fork. */
+const sameRepoPr = ({ data }: ActivityEvent) =>
+  !data?.fork && !(data?.sourceRepositoryId && data.targetRepositoryId && sha(data.sourceRepositoryId) !== sha(data.targetRepositoryId));
 
 /**
  * The newest live snapshot that moved an open PR to another known source commit without another milestone. Only it
@@ -179,7 +182,8 @@ function newestRevision(history: Entry[], skip: (entry: Entry) => boolean) {
     const { event } = entry;
     const before = sha(previous?.data?.sourceCommit);
     const after = sha(event.data?.sourceCommit);
-    if (!event.imported && openPr(event) && before && after && before !== after && !prReason(event, previous)) newest = entry;
+    if (!event.imported && openPr(event) && sameRepoPr(event) && before && after && before !== after && !prReason(event, previous))
+      newest = entry;
     previous = event;
   }
   return openPr(history.at(-1)?.event) ? newest : undefined;
@@ -218,12 +222,7 @@ function activePrIndex(pullRequests: Map<string, Entry[]>): ActivePrs {
     for (const entry of history) {
       const { event } = entry;
       const data = event.data;
-      if (
-        !data?.sourceRefName ||
-        data.fork ||
-        (data.sourceRepositoryId && data.targetRepositoryId && sha(data.sourceRepositoryId) !== sha(data.targetRepositoryId))
-      )
-        continue;
+      if (!data?.sourceRefName || !sameRepoPr(event)) continue;
       const key = keyOf(event.repoId, data.sourceRefName);
       const tracked = branches.get(key) ?? [];
       if (!branches.has(key)) branches.set(key, tracked);

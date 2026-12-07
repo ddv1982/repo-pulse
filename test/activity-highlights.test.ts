@@ -535,6 +535,12 @@ test('a live new source commit moves one unread revision row to the newest snaps
   store.insertEvents([
     { ...pr('base', 1, { sourceCommit: 'aaa' }), imported: true },
     pr('preview', 2, { sourceCommit: 'AAA', previewCommit: 'p1' }),
+  ]);
+  assert.deepEqual(
+    store.queryActivity().items.map(item => [item.id, item.highlight]),
+    [['base', 'open']],
+  );
+  store.insertEvents([
     pr('second', 3, { sourceCommit: 'bbb' }),
     pr('third', 4, { sourceCommit: 'ccc' }),
     pr('votes', 5, { sourceCommit: 'ccc', reviewers: [{ name: 'Optional', vote: 5 }] }),
@@ -567,10 +573,13 @@ test('revisions stay quiet without a known source change, yield to milestones an
     pr('live-5', 10, { pullRequestId: 5, sourceCommit: 'aaa' }),
     pr('pushed-5', 11, { pullRequestId: 5, sourceCommit: 'bbb' }),
     pr('merged-5', 12, { pullRequestId: 5, sourceCommit: 'bbb', status: 'completed' }),
+    { ...pr('fork-base', 13, { pullRequestId: 6, sourceCommit: 'aaa', fork: { repository: 'elsewhere' } }), imported: true },
+    pr('fork-push', 14, { pullRequestId: 6, sourceCommit: 'bbb', fork: { repository: 'elsewhere' } }),
   ]);
   assert.deepEqual(
     store.queryActivity().items.map(item => [item.id, item.highlight]),
     [
+      ['fork-base', 'open'],
       ['merged-5', 'merged'],
       ['live-5', 'review-ready'],
       ['live', 'review-ready'],
