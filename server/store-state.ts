@@ -132,13 +132,18 @@ export function createStoreState({ q }: StoreDb) {
     const upsert = q(
       'INSERT INTO entities(repo_id,type,id,data) VALUES(?,?,?,?) ON CONFLICT(repo_id,type,id) DO UPDATE SET data=excluded.data',
     );
-    const peeled = q("SELECT json_extract(data,'$.peeledObjectId') AS commit_id FROM entities WHERE repo_id=? AND type='ref' AND id=?");
-    // Highlights link a failed tag run through a ref's peeled commit, so a new one must refresh them.
+    const peeled = q(`SELECT lower(json_extract(data,'$.objectId')) AS object_id,lower(json_extract(data,'$.peeledObjectId')) AS commit_id
+      FROM entities WHERE repo_id=? AND type='ref' AND id=?`);
+    // Highlights link a failed tag run through a ref's peeled commit for its exact tag object, so a change to either
+    // must refresh them.
+    const text = (value: unknown) => (typeof value === 'string' ? value.toLowerCase() : '');
+    const peel = (objectId: unknown, commit: unknown) => (text(commit) ? JSON.stringify([text(objectId), text(commit)]) : null);
     let repeel = false;
     for (const entity of entities) {
       if (entity.type === 'ref') {
-        const before = peeled.get(repoId, String(entity.id))?.commit_id ?? null;
-        repeel ||= before !== ((entity.data as { peeledObjectId?: string }).peeledObjectId ?? null);
+        const before = peeled.get(repoId, String(entity.id));
+        const data = entity.data as { objectId?: string; peeledObjectId?: string };
+        repeel ||= peel(before?.object_id, before?.commit_id) !== peel(data.objectId, data.peeledObjectId);
       }
       upsert.run(repoId, entity.type, String(entity.id), JSON.stringify(entity.data));
     }

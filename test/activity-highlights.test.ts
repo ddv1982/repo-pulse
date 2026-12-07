@@ -830,3 +830,17 @@ test('a peeled commit cached after Highlights were read links the failed tag run
   assert.equal(store.queryActivity().items.find(item => item.id === '41')?.ciHost, 'annotated');
   store.close();
 });
+
+test('a tag replaced by another tag object at the same commit drops the link on the next read', () => {
+  const store = createStore(':memory:', { highlights: true });
+  store.saveRepo(repo);
+  const name = 'refs/tags/v6.0.0';
+  const cache = (objectId: string) =>
+    store.commitPage({ repoId: repo.id, entities: [{ type: 'ref', id: name, data: { name, objectId, peeledObjectId: 'c'.repeat(40) } }] });
+  cache('b'.repeat(40));
+  store.insertEvents([tagged('annotated', 1, 'v6.0.0', { newObjectId: 'b'.repeat(40) }), tagRun('51', 2, 'v6.0.0', 'c'.repeat(40))]);
+  assert.equal(store.queryActivity().items.find(item => item.id === '51')?.ciHost, 'annotated');
+  cache('e'.repeat(40));
+  assert.equal(store.queryActivity().items.find(item => item.id === '51')?.ciHost, undefined);
+  store.close();
+});
