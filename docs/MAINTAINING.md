@@ -60,6 +60,8 @@ An Activity row has three cells from 1100 px; [src/ui/feed.ts](../src/ui/feed.ts
 
 In unfiltered Highlights, reliably linked CI failures update the tested PR, merge or direct default-branch push in place. A new failure brings the change into Unread, and its CI update time places it in the feed. The row's CI results still open individual runs. The unfiltered CI count covers alerts, while explicit CI filters can also show linked runs that did not raise an alert. Failures without a reliable link keep their own alert.
 
+Open PRs have two Highlights of their own, both in [server/activity-highlights.ts](../server/activity-highlights.ts). A PR that was already open when monitoring started shows its latest imported snapshot as **Already open**, seen and in Imported history, until a live milestone or a closure replaces it. A live snapshot that moves an open, same-repository PR to another source commit, with no other milestone, is a **New revision**. Only the newest one keeps the highlight, so each PR has at most one revision row and it shows current data. A draft or closed state clears it. Branch CI (`individualCI` or `batchedCI`) on a branch with exactly one open same-repository PR reports on that PR's row and is checked against its source commit, while validation runs are checked against the merge preview.
+
 - **Status:** the kind label, then the CI count `CI · N runs`.
   - The count is a disclosure (`›`) when it has runs to open, and plain text when the trouble line already shows every run.
   - When every current result passes without a note or stale revision and one of them recovered, `✓ again` joins the same line, so the cell stays at two lines.
