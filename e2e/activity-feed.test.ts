@@ -1096,3 +1096,34 @@ test('a PR already open before monitoring shows in Imported history with its bra
   await expect(row.getByRole('button', { name: /^Branch CI passed/ })).toBeVisible();
   await capture(row, 'already-open-pr.png');
 });
+
+test('live pushes to an open PR show as one unread New revision row in Activity', async t => {
+  const { page, runtime } = await setup(t, true, { highlights: true });
+  const ref = 'refs/heads/feature/example-change';
+  const snapshot = (id: string, minute: number, sourceCommit: string, imported = false) => ({
+    repoId: 'demo-billing',
+    branch: 'feature/example-change',
+    imported,
+    seen: imported,
+    id,
+    kind: 'pr' as const,
+    title: 'PR 640 · Example open change',
+    time: `2026-11-20T09:${String(minute).padStart(2, '0')}:00.000Z`,
+    data: { pullRequestId: 640, status: 'active', sourceRefName: ref, targetRefName: 'refs/heads/main', sourceCommit },
+  });
+  runtime.store.insertEvents([
+    snapshot('revision-base', 0, 'a'.repeat(40), true),
+    snapshot('revision-first', 10, 'b'.repeat(40)),
+    snapshot('revision-second', 20, 'c'.repeat(40)),
+  ]);
+  await page.goto(`${runtime.url}/#activity`);
+  await page.reload();
+  const activity = page.locator('details[data-group="activity"]');
+  const row = activity.locator('li[data-event-id="revision-second"]');
+  await expect(row).toContainText('New revision');
+  await expect(row).toContainText('Example open change');
+  await expect(row).toHaveClass(/\bnew\b/);
+  await expect(page.locator('li[data-event-id="revision-first"]')).toHaveCount(0);
+  await expect(page.locator('li[data-event-id="revision-base"]')).toHaveCount(0);
+  await capture(row, 'new-revision-pr.png');
+});

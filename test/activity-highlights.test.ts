@@ -529,6 +529,103 @@ test('a PR already open before monitoring stays in Highlights until a live miles
   store.close();
 });
 
+test('a live new source commit moves one unread revision row to the newest snapshot of the open PR', () => {
+  const store = createStore(':memory:', { highlights: true });
+  store.saveRepo(repo);
+  store.insertEvents([
+    { ...pr('base', 1, { sourceCommit: 'aaa' }), imported: true },
+    pr('preview', 2, { sourceCommit: 'AAA', previewCommit: 'p1' }),
+  ]);
+  assert.deepEqual(
+    store.queryActivity().items.map(item => [item.id, item.highlight]),
+    [['base', 'open']],
+  );
+  store.insertEvents([
+    pr('second', 3, { sourceCommit: 'bbb' }),
+    pr('third', 4, { sourceCommit: 'ccc' }),
+    pr('votes', 5, { sourceCommit: 'ccc', reviewers: [{ name: 'Optional', vote: 5 }] }),
+  ]);
+  const page = store.queryActivity();
+  assert.deepEqual(
+    page.items.map(item => [item.id, item.highlight]),
+    [['third', 'new-revision']],
+  );
+  assert.equal(store.queryActivity({ view: 'new' }).total, 1);
+  store.acknowledge(store.queryActivity.unseenIds({ through: page.asOf }));
+  store.insertEvents([pr('back', 6, { sourceCommit: 'aaa' })]);
+  assert.deepEqual(ids(store.queryActivity({ view: 'new' }).items), ['back']);
+  store.close();
+});
+
+test('revisions stay quiet without a known source change, yield to milestones and retire with the PR', () => {
+  const store = createStore(':memory:', { highlights: true });
+  store.saveRepo(repo);
+  store.insertEvents([
+    pr('unknown', 1, { pullRequestId: 1 }),
+    pr('first-known', 2, { pullRequestId: 1, sourceCommit: 'aaa' }),
+    pr('draft', 3, { pullRequestId: 2, isDraft: true, sourceCommit: 'aaa' }),
+    pr('draft-push', 4, { pullRequestId: 2, isDraft: true, sourceCommit: 'bbb' }),
+    pr('open', 5, { pullRequestId: 3, sourceCommit: 'aaa' }),
+    pr('retarget-push', 6, { pullRequestId: 3, sourceCommit: 'bbb', targetRefName: 'refs/heads/release' }),
+    pr('live', 7, { pullRequestId: 4, sourceCommit: 'aaa' }),
+    pr('pushed', 8, { pullRequestId: 4, sourceCommit: 'bbb' }),
+    pr('to-draft', 9, { pullRequestId: 4, sourceCommit: 'bbb', isDraft: true }),
+    pr('live-5', 10, { pullRequestId: 5, sourceCommit: 'aaa' }),
+    pr('pushed-5', 11, { pullRequestId: 5, sourceCommit: 'bbb' }),
+    pr('merged-5', 12, { pullRequestId: 5, sourceCommit: 'bbb', status: 'completed' }),
+    { ...pr('fork-base', 13, { pullRequestId: 6, sourceCommit: 'aaa', fork: { repository: 'elsewhere' } }), imported: true },
+    pr('fork-push', 14, { pullRequestId: 6, sourceCommit: 'bbb', fork: { repository: 'elsewhere' } }),
+    pr('live-7', 15, { pullRequestId: 7, sourceCommit: 'aaa' }),
+    pr('pushed-7', 16, { pullRequestId: 7, sourceCommit: 'bbb' }),
+    pr('draft-7', 17, { pullRequestId: 7, sourceCommit: 'bbb', isDraft: true }),
+    pr('ready-7', 18, { pullRequestId: 7, sourceCommit: 'bbb' }),
+  ]);
+  assert.deepEqual(
+    store.queryActivity().items.map(item => [item.id, item.highlight]),
+    [
+      ['ready-7', 'review-ready'],
+      ['live-7', 'review-ready'],
+      ['fork-base', 'open'],
+      ['merged-5', 'merged'],
+      ['live-5', 'review-ready'],
+      ['live', 'review-ready'],
+      ['retarget-push', 'retargeted'],
+      ['open', 'review-ready'],
+      ['unknown', 'review-ready'],
+    ],
+  );
+  store.close();
+});
+
+test('branch CI on the new source commit reports on the revision row, and a later approval takes over as host', () => {
+  const store = createStore(':memory:', { highlights: true });
+  store.saveRepo(repo);
+  const branch = { sourceBranch: feature, reason: 'individualCI' };
+  const approved = [{ name: 'Required', vote: 10, required: true }];
+  store.insertEvents([
+    { ...pr('base', 1, { sourceCommit: 'aaa' }), imported: true },
+    pr('pushed', 2, { sourceCommit: 'bbb' }),
+    run('1', 3, 1, 'failed', 'bbb', branch),
+  ]);
+  const page = store.queryActivity();
+  assert.deepEqual(
+    page.items.map(item => [item.id, item.highlight]),
+    [['pushed', 'new-revision']],
+  );
+  assert.deepEqual(
+    page.items[0]?.relatedCi?.map(ci => [ci.id, ci.outcome]),
+    [['1', 'failed']],
+  );
+  store.insertEvents([
+    pr('approval', 4, { sourceCommit: 'bbb', reviewers: approved, voteChanges: approved }),
+    run('2', 5, 1, 'failed', 'bbb', branch),
+  ]);
+  const later = store.queryActivity().items;
+  assert.deepEqual(ids(later), ['approval', 'pushed']);
+  assert.ok(later[0]?.relatedCi?.some(ci => ci.id === '2'));
+  store.close();
+});
+
 test('branch CI of the one open PR on its source branch reports on the PR row against its source commit', () => {
   const store = createStore(':memory:', { highlights: true });
   store.saveRepo(repo);

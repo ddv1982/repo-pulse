@@ -134,13 +134,15 @@ function recordPrHighlights(
       .filter(({ event }) => !event.imported && ['completed', 'abandoned'].includes(event.data?.status ?? ''))
       .map(({ event }) => terminalKey(event)),
   );
+  const skip = ({ event }: Entry) => Boolean(event.imported && terminals.has(terminalKey(event)));
+  const revision = newestRevision(history, skip);
   let previous: ActivityEvent | undefined;
   let completion: Entry | undefined;
   let milestone = false;
   for (const entry of history) {
     const { event } = entry;
-    if (event.imported && terminals.has(terminalKey(event))) continue;
-    const reason = prReason(event, previous);
+    if (skip(entry)) continue;
+    const reason = prReason(event, previous) ?? (entry === revision ? 'new-revision' : undefined);
     previous = event;
     if (reason) {
       add(entry, reason);
@@ -159,9 +161,33 @@ function recordPrHighlights(
   }
   // A PR that was already open when monitoring started has no live milestone yet. Its latest imported snapshot
   // stands for it, seen and in Imported history, until a live milestone or a closure takes over.
-  const open = (event?: ActivityEvent) => event?.data?.status === 'active' && !event.data.isDraft;
   const baseline = history.findLast(entry => entry.event.imported);
-  if (!milestone && baseline && open(baseline.event) && open(history.at(-1)?.event)) add(baseline, 'open');
+  if (!milestone && baseline && openPr(baseline.event) && openPr(history.at(-1)?.event)) add(baseline, 'open');
+}
+
+const openPr = (event?: ActivityEvent) => event?.data?.status === 'active' && !event.data.isDraft;
+/** A PR whose source branch lives in the repository it targets, not in a fork. */
+const sameRepoPr = ({ data }: ActivityEvent) =>
+  !data?.fork && !(data?.sourceRepositoryId && data.targetRepositoryId && sha(data.sourceRepositoryId) !== sha(data.targetRepositoryId));
+
+/**
+ * The newest live snapshot that moved an open PR to another known source commit without another milestone. Only it
+ * keeps the highlight, so the PR has one revision row with its current data. A draft or closed state since then clears it.
+ */
+function newestRevision(history: Entry[], skip: (entry: Entry) => boolean) {
+  let previous: ActivityEvent | undefined;
+  let newest: Entry | undefined;
+  for (const entry of history) {
+    if (skip(entry)) continue;
+    const { event } = entry;
+    const before = sha(previous?.data?.sourceCommit);
+    const after = sha(event.data?.sourceCommit);
+    if (!event.imported && openPr(event) && sameRepoPr(event) && before && after && before !== after && !prReason(event, previous))
+      newest = entry;
+    else if (!openPr(event)) newest = undefined;
+    previous = event;
+  }
+  return newest;
 }
 
 function landingPushes(entries: Entry[], landings: Map<string, Entry>) {
@@ -197,12 +223,7 @@ function activePrIndex(pullRequests: Map<string, Entry[]>): ActivePrs {
     for (const entry of history) {
       const { event } = entry;
       const data = event.data;
-      if (
-        !data?.sourceRefName ||
-        data.fork ||
-        (data.sourceRepositoryId && data.targetRepositoryId && sha(data.sourceRepositoryId) !== sha(data.targetRepositoryId))
-      )
-        continue;
+      if (!data?.sourceRefName || !sameRepoPr(event)) continue;
       const key = keyOf(event.repoId, data.sourceRefName);
       const tracked = branches.get(key) ?? [];
       if (!branches.has(key)) branches.set(key, tracked);
