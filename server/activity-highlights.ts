@@ -111,8 +111,9 @@ function projectHighlights(entries: Entry[]) {
       highlights,
     );
   }
-  applyRefHighlights(entries, pullRequests, landings, add);
-  projectCi([...builds.values()], pullRequests, latestHosts, landings, pushHosts(entries), highlights);
+  const activePrs = activePrIndex(pullRequests);
+  applyRefHighlights(entries, activePrs, landings, add);
+  projectCi([...builds.values()], pullRequests, activePrs, latestHosts, landings, pushHosts(entries), highlights);
   return highlights;
 }
 
@@ -135,12 +136,16 @@ function recordPrHighlights(
   );
   let previous: ActivityEvent | undefined;
   let completion: Entry | undefined;
+  let milestone = false;
   for (const entry of history) {
     const { event } = entry;
     if (event.imported && terminals.has(terminalKey(event))) continue;
     const reason = prReason(event, previous);
     previous = event;
-    if (reason) add(entry, reason);
+    if (reason) {
+      add(entry, reason);
+      milestone = true;
+    }
     if (event.data?.status !== 'completed') {
       completion = undefined;
       continue;
@@ -152,6 +157,11 @@ function recordPrHighlights(
     const highlight = highlights.get(completion.event.id);
     if (highlight) highlight.mergeCommit = commit;
   }
+  // A PR that was already open when monitoring started has no live milestone yet. Its latest imported snapshot
+  // stands for it, seen and in Imported history, until a live milestone or a closure takes over.
+  const open = (event?: ActivityEvent) => event?.data?.status === 'active' && !event.data.isDraft;
+  const baseline = history.findLast(entry => entry.event.imported);
+  if (!milestone && baseline && open(baseline.event) && open(history.at(-1)?.event)) add(baseline, 'open');
 }
 
 function landingPushes(entries: Entry[], landings: Map<string, Entry>) {
@@ -178,12 +188,10 @@ function landingPushes(entries: Entry[], landings: Map<string, Entry>) {
   return new Set([...closest.values()].map(push => push.id));
 }
 
-function applyRefHighlights(
-  entries: Entry[],
-  pullRequests: Map<string, Entry[]>,
-  landings: Map<string, Entry>,
-  add: (entry: Entry, reason: HighlightReason) => void,
-) {
+type ActivePrs = (repo: string, ref: string | undefined, time: number, deletion?: boolean) => Entry[];
+
+/** The latest snapshot of each same-repository PR from a branch that was active at a time. */
+function activePrIndex(pullRequests: Map<string, Entry[]>): ActivePrs {
   const branches = new Map<string, Entry[]>();
   for (const history of pullRequests.values()) {
     for (const entry of history) {
@@ -201,7 +209,7 @@ function applyRefHighlights(
       tracked.push(entry);
     }
   }
-  const activeAt = (repo: string, ref: string | undefined, time: number, deletion = false) => {
+  return (repo, ref, time, deletion = false) => {
     const latest = new Map<string, Entry>();
     for (const entry of branches.get(keyOf(repo, ref)) ?? []) {
       const skew = deletion && entry.event.data?.status === 'completed' ? 1000 : 0;
@@ -210,8 +218,18 @@ function applyRefHighlights(
       const before = latest.get(pr);
       if (!before || entry.time > before.time || (entry.time === before.time && entry.sequence > before.sequence)) latest.set(pr, entry);
     }
-    return [...latest.values()].some(entry => entry.event.data?.status === 'active');
+    return [...latest.values()].filter(entry => entry.event.data?.status === 'active');
   };
+}
+
+function applyRefHighlights(
+  entries: Entry[],
+  activePrs: ActivePrs,
+  landings: Map<string, Entry>,
+  add: (entry: Entry, reason: HighlightReason) => void,
+) {
+  const activeAt = (repo: string, ref: string | undefined, time: number, deletion = false) =>
+    activePrs(repo, ref, time, deletion).length > 0;
   const mergePushIds = landingPushes(entries, landings);
   for (const entry of entries) {
     const { event, time, defaultRef } = entry;
@@ -277,9 +295,24 @@ function projectBranchCi(
   if (bad && ((host && !beforeLanding) || ref === defaultRef || ref?.startsWith('refs/tags/') || !ref)) fail(entry, host, !beforeLanding);
 }
 
+/** The PR a branch run tested: the one open PR on its non-default source branch, when no landing claims the run. */
+function branchPr(entry: Entry, activePrs: ActivePrs, hosts: Map<string, Entry>, landings: Map<string, Entry>) {
+  const { event, defaultRef } = entry;
+  const ref = event.data?.sourceBranch;
+  const tested = sha(event.data?.sourceVersion);
+  if (!ref?.startsWith('refs/heads/') || ref === defaultRef || !tested) return;
+  if (!['individualCI', 'batchedCI'].includes(event.data?.reason ?? '')) return;
+  if (landings.has(landingKey(event.repoId, ref, tested))) return;
+  const [pr, ...others] = activePrs(event.repoId, ref, started(entry));
+  const number = pr?.event.data?.pullRequestId;
+  if (others.length || number == null || !hosts.has(keyOf(event.repoId, String(number)))) return;
+  return String(number);
+}
+
 function projectCi(
   builds: Entry[],
   pullRequests: Map<string, Entry[]>,
+  activePrs: ActivePrs,
   hosts: Map<string, Entry>,
   landings: Map<string, Entry>,
   pushes: Map<string, Entry[]>,
@@ -291,59 +324,71 @@ function projectCi(
     const highlight = host && highlights.get(host.event.id);
     if (highlight) (highlight.ci ??= []).push(link);
   };
+  // A live run never folds into an imported row: the row would leave Imported history and take the run's time.
   const fail = (run: Entry, host: Entry | undefined, fold: boolean) =>
     highlights.set(run.event.id, {
       reason: 'ci-failed',
       ...(host ? { host: host.event.id } : {}),
-      ...(host && fold ? { fold: { runKey: run.key, hostKey: host.key, hostId: host.event.id } } : {}),
+      ...(host && fold && Boolean(host.event.imported) === Boolean(run.event.imported)
+        ? { fold: { runKey: run.key, hostKey: host.key, hostId: host.event.id } }
+        : {}),
     });
   for (const entry of builds) {
     const { event, status } = entry;
     if (!['succeeded', 'failed', 'partially-succeeded', 'queued', 'running', 'canceling'].includes(status)) continue;
-    const number = prNumber(event);
+    const validation = prNumber(event);
+    const number = validation ?? branchPr(entry, activePrs, hosts, landings);
     if (!number) {
       projectBranchCi(entry, landings, pushes, highlights, attach, fail);
       continue;
     }
+    // Validation runs test the PR's merge preview. Branch runs test the head of its source branch.
+    const commit = validation ? 'previewCommit' : 'sourceCommit';
     const pr = keyOf(event.repoId, number);
     const host = hosts.get(pr);
     const history = pullRequests.get(pr) ?? [];
-    const evidence = validationRevision(entry, history);
+    const evidence = validationRevision(entry, history, commit);
     const latest = history.findLast(item => !item.event.imported) ?? history.at(-1);
-    const link = validationLink(entry, latest, evidence);
-    if (activeCi(link)) {
+    const link = validationLink(entry, latest, evidence, commit);
+    const current = latest?.event.data?.status === 'active' && evidence.revision >= 0 && !link.stale && !link.revisionUnverified;
+    // A branch run counts only for the PR's current source commit; others stay in the PR's CI history.
+    if (activeCi(link) || (!validation && (!current || sha(latest?.event.data?.sourceCommit) !== link.sha))) {
       attach(host, link);
       continue;
     }
-    const track = keyOf(event.repoId, number, pipeline(event) ?? event.id, event.imported);
+    const track = keyOf(event.repoId, number, commit, pipeline(event) ?? event.id, event.imported);
     const state = failures.get(track) ?? new Map<string, number>();
     if (!failures.has(track)) failures.set(track, state);
     const decision = validationDecision(entry, latest, evidence, state);
     attach(host, decision.recovered ? { ...link, outcome: 'passing again' } : link);
-    if (decision.highlight)
-      fail(entry, host, latest?.event.data?.status === 'active' && evidence.revision >= 0 && !link.stale && !link.revisionUnverified);
+    if (decision.highlight) fail(entry, host, current);
   }
 }
 
-function validationRevision(entry: Entry, history: Entry[]) {
+type PrCommit = 'previewCommit' | 'sourceCommit';
+
+function validationRevision(entry: Entry, history: Entry[], commit: PrCommit) {
   const tested = sha(entry.event.data?.sourceVersion);
-  const matchesPreview = (item: Entry) => Boolean(tested && sha(item.event.data?.previewCommit) === tested);
+  const matchesPreview = (item: Entry) => Boolean(tested && sha(item.event.data?.[commit]) === tested);
   const knownAtStart = history.findLastIndex(item => item.time <= started(entry) && matchesPreview(item));
   const revision = knownAtStart >= 0 ? knownAtStart : history.findIndex(matchesPreview);
   const stale =
     revision >= 0 &&
     history.some(
       (item, index) =>
-        index > revision &&
-        item.time <= started(entry) &&
-        Boolean(item.event.data?.previewCommit && sha(item.event.data.previewCommit) !== tested),
+        index > revision && item.time <= started(entry) && Boolean(item.event.data?.[commit] && sha(item.event.data[commit]) !== tested),
     );
   return { revision, stale };
 }
 
-function validationLink(entry: Entry, latest: Entry | undefined, { revision, stale }: ReturnType<typeof validationRevision>) {
-  const link = ciLink(entry, true, false, revision, stale);
-  const preview = latest?.event.data?.status === 'active' ? sha(latest.event.data.previewCommit) : undefined;
+function validationLink(
+  entry: Entry,
+  latest: Entry | undefined,
+  { revision, stale }: ReturnType<typeof validationRevision>,
+  commit: PrCommit,
+) {
+  const link = ciLink(entry, commit === 'previewCommit', false, revision, stale);
+  const preview = latest?.event.data?.status === 'active' ? sha(latest.event.data[commit]) : undefined;
   if (preview && link.sha !== preview) {
     if (revision >= 0) link.stale = true;
     else link.revisionUnverified = true;

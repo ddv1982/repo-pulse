@@ -104,7 +104,8 @@ export function applyCiSummary(item: ActivityItem, attempts: CiAttempt[], limit 
   const hasValidation = ordered.some(run => run.validation);
   const byPipeline = new Map<string, CiAttempt[]>();
   for (const run of ordered) {
-    if (item.data?.status === 'abandoned' || run.stale || run.beforeLanding || (postMerge && run.validation)) continue;
+    // Once post-merge CI reports, pre-merge runs (PR validation or branch CI) stay in history only.
+    if (item.data?.status === 'abandoned' || run.stale || run.beforeLanding || (postMerge && !run.postMerge)) continue;
     // An unrelated pass on the landed commit cannot replace a verified pipeline result.
     if (run.postMerge && passed(run) && !verified(run) && run.pipeline != null && earliestTrigger.has(run.pipeline)) continue;
     const key = track(run);

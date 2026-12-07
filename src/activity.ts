@@ -143,6 +143,7 @@ export type CiResult = {
   note?: 'revision unknown' | 'retry order unknown' | 'trigger unverified';
 };
 export type HighlightReason =
+  | 'open'
   | 'review-ready'
   | 'merged'
   | 'abandoned'

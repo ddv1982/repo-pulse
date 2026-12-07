@@ -80,6 +80,19 @@ export function createStoreQueries({ q }: StoreDb, events: Pick<StoreEvents, 'hy
         AND lower(json_extract(e.data,'$.data.sourceVersion'))=lower(json_extract(pr.data,'$.data.mergeCommit'))
       WHERE ? AND json_extract(pr.data,'$.data.status')='completed'
       UNION
+      SELECT e.id FROM pr JOIN events e ON e.repo_id=? AND json_extract(e.data,'$.kind')='build'
+        AND json_extract(e.data,'$.data.sourceBranch')=json_extract(pr.data,'$.data.sourceRefName')
+        AND json_extract(e.data,'$.data.reason') IN ('individualCI','batchedCI')
+        AND json_extract(pr.data,'$.data.fork') IS NULL
+        AND (json_extract(pr.data,'$.data.sourceRepositoryId') IS NULL OR json_extract(pr.data,'$.data.targetRepositoryId') IS NULL
+          OR lower(json_extract(pr.data,'$.data.sourceRepositoryId'))=lower(json_extract(pr.data,'$.data.targetRepositoryId')))
+        AND (json_extract(pr.data,'$.data.pullRequestCreatedAt') IS NULL
+          OR julianday(COALESCE(json_extract(e.data,'$.data.buildStartedAt'),e.time))
+            >=julianday(json_extract(pr.data,'$.data.pullRequestCreatedAt')))
+        AND NOT EXISTS (SELECT 1 FROM pr closed WHERE json_extract(closed.data,'$.data.status') IN ('completed','abandoned')
+          AND julianday(closed.time)<julianday(COALESCE(json_extract(e.data,'$.data.buildStartedAt'),e.time)))
+      WHERE ?
+      UNION
       SELECT e.id FROM pr JOIN events e ON e.repo_id=? AND json_extract(e.data,'$.kind')='push'
         AND json_extract(pr.data,'$.data.fork') IS NULL
         AND (json_extract(pr.data,'$.data.sourceRepositoryId') IS NULL OR json_extract(pr.data,'$.data.targetRepositoryId') IS NULL
@@ -109,6 +122,8 @@ export function createStoreQueries({ q }: StoreDb, events: Pick<StoreEvents, 'hy
       String(pr),
       repoId,
       ref,
+      repoId,
+      Number(event.kind === 'pr'),
       repoId,
       Number(event.kind === 'pr'),
       repoId,
