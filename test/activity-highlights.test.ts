@@ -788,7 +788,11 @@ test('a failed tag run gets no tag link without one exact match', () => {
     tagRun('25', 11, 'v5', 'a'.repeat(40)),
   ]);
   const items = store.queryActivity().items;
-  for (const id of ['21', '22', '23', '24', '25']) assert.equal(items.find(item => item.id === id)?.ciHost, undefined, id);
+  for (const id of ['21', '22', '23', '24', '25']) {
+    const failure = items.find(item => item.id === id);
+    assert.ok(failure, id);
+    assert.equal(failure.ciHost, undefined, id);
+  }
   store.close();
 });
 

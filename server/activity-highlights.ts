@@ -73,9 +73,10 @@ export function activityHighlights(db: DatabaseSync, hydrate: (row: SqlRow) => A
     });
   // A push records an annotated tag's object, while its CI tests the commit it peels to. The ref cache holds that commit
   // for the exact object, as attachTaggedCommits in activity-query.ts uses it.
-  const readRef = db.prepare(`SELECT json_extract(data,'$.peeledObjectId') AS commit_id FROM entities
-    WHERE repo_id=? AND type='ref' AND id=? AND lower(json_extract(data,'$.objectId'))=?`);
+  let readRef: ReturnType<DatabaseSync['prepare']> | undefined;
   const peel: Peel = (repo, name, object) => {
+    readRef ??= db.prepare(`SELECT json_extract(data,'$.peeledObjectId') AS commit_id FROM entities
+      WHERE repo_id=? AND type='ref' AND id=? AND lower(json_extract(data,'$.objectId'))=?`);
     const commit = readRef.get(repo, name, object.toLowerCase())?.commit_id;
     return typeof commit === 'string' ? commit : undefined;
   };
