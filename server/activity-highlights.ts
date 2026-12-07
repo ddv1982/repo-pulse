@@ -71,15 +71,25 @@ export function activityHighlights(db: DatabaseSync, hydrate: (row: SqlRow) => A
         defaultRef: branch.startsWith('refs/heads/') ? branch : `refs/heads/${branch}`,
       };
     });
-  return projectHighlights(entries);
+  // A push records an annotated tag's object, while its CI tests the commit it peels to. The ref cache holds that commit
+  // for the exact object, as attachTaggedCommits in activity-query.ts uses it.
+  const readRef = db.prepare(`SELECT json_extract(data,'$.peeledObjectId') AS commit_id FROM entities
+    WHERE repo_id=? AND type='ref' AND id=? AND lower(json_extract(data,'$.objectId'))=?`);
+  const peel: Peel = (repo, name, object) => {
+    const commit = readRef.get(repo, name, object.toLowerCase())?.commit_id;
+    return typeof commit === 'string' ? commit : undefined;
+  };
+  return projectHighlights(entries, peel);
 }
+
+type Peel = (repo: string, name: string, object: string) => string | undefined;
 
 const observedOrder = (a: Entry, b: Entry) =>
   a.observed - b.observed || a.time - b.time || (a.event.id < b.event.id ? -1 : Number(a.event.id > b.event.id));
 const terminalKey = (event: ActivityEvent) => keyOf(event.repoId, String(event.data?.pullRequestId), event.data?.status);
 const landingKey = (repo: string, ref?: string, commit?: string) => keyOf(repo, ref, sha(commit));
 
-function projectHighlights(entries: Entry[]) {
+function projectHighlights(entries: Entry[], peel: Peel) {
   const highlights = new Map<string, Highlight>();
   const pullRequests = new Map<string, Entry[]>();
   const builds = new Map<string, Entry>();
@@ -113,7 +123,7 @@ function projectHighlights(entries: Entry[]) {
   }
   const activePrs = activePrIndex(pullRequests);
   applyRefHighlights(entries, activePrs, landings, add);
-  projectCi([...builds.values()], pullRequests, activePrs, latestHosts, landings, pushHosts(entries), highlights);
+  projectCi([...builds.values()], pullRequests, activePrs, latestHosts, landings, pushHosts(entries, peel), highlights);
   return highlights;
 }
 
@@ -269,17 +279,27 @@ function applyRefHighlights(
   }
 }
 
-function pushHosts(entries: Entry[]) {
+/** Default-branch pushes and recorded tag rows, by the ref and commit they point at, as hosts for the CI that tested them. */
+function pushHosts(entries: Entry[], peel: Peel) {
   const candidates = new Map<string, Entry[]>();
+  const host = (key: string, entry: Entry) => {
+    const sameTip = candidates.get(key);
+    if (sameTip) sameTip.push(entry);
+    else candidates.set(key, [entry]);
+  };
   for (const entry of entries) {
     const { event } = entry;
+    const data = event.data;
+    // An annotated tag's run tests the commit it peels to; without that commit the tag hosts nothing.
+    if (event.kind === 'tag' && data?.evidence !== 'snapshot' && data?.change !== 'deleted' && data?.name?.startsWith('refs/tags/')) {
+      const object = data.newObjectId;
+      const commit = data.peeledObjectId ?? (object ? peel(event.repoId, data.name, object) : undefined) ?? object;
+      host(landingKey(event.repoId, data.name, commit), entry);
+    }
     if (event.kind !== 'push') continue;
-    for (const ref of event.data?.refUpdates ?? []) {
+    for (const ref of data?.refUpdates ?? []) {
       if (ref.name !== entry.defaultRef || !ref.newObjectId || /^0+$/.test(ref.newObjectId)) continue;
-      const key = landingKey(event.repoId, ref.name, ref.newObjectId);
-      const sameTip = candidates.get(key);
-      if (sameTip) sameTip.push(entry);
-      else candidates.set(key, [entry]);
+      host(landingKey(event.repoId, ref.name, ref.newObjectId), entry);
     }
   }
   return candidates;
@@ -290,6 +310,13 @@ function testedPush(run: Entry, candidates: Entry[] | undefined, highlights: Map
   const eligible = candidates?.filter(candidate => candidate.time <= queuedAt);
   const push = eligible?.length === 1 ? eligible[0] : undefined;
   if (push && push.event.data?.refUpdates?.length === 1 && highlights.get(push.event.id)?.reason === 'default-push') return push;
+}
+
+/** A failed run on a tag links to the one tag row at the commit it tested, and keeps its own row. */
+function testedTag(ref: string | undefined, key: string | undefined, hosts: Map<string, Entry[]>) {
+  if (!ref?.startsWith('refs/tags/') || !key) return;
+  const tags = hosts.get(key)?.filter(({ event }) => event.kind === 'tag');
+  return tags?.length === 1 ? tags[0] : undefined;
 }
 
 function projectBranchCi(
@@ -313,7 +340,9 @@ function projectBranchCi(
   const host = landing ?? push;
   if (host) attach(host, { ...ciLink(entry, false, Boolean(landing)), beforeLanding });
   const bad = status === 'failed' || status === 'partially-succeeded';
-  if (bad && ((host && !beforeLanding) || ref === defaultRef || ref?.startsWith('refs/tags/') || !ref)) fail(entry, host, !beforeLanding);
+  const tag = host ? undefined : testedTag(ref, key, pushes);
+  if (bad && ((host && !beforeLanding) || ref === defaultRef || ref?.startsWith('refs/tags/') || !ref))
+    fail(entry, host ?? tag, !beforeLanding && !tag);
 }
 
 /** The PR a branch run tested: the one open PR on its non-default source branch, when no landing claims the run. */
