@@ -627,3 +627,25 @@ test('PR detail lists branch CI only while the PR was open', () => {
   assert.ok(!related.includes('2'));
   store.close();
 });
+
+test('Git Graph badges an open PR on its current source commit only', () => {
+  const store = createStore(':memory:', { highlights: true });
+  store.saveRepo(repo);
+  store.insertEvents([
+    { ...pr('open-old-head', 1, { sourceCommit: 'aaa' }), imported: true },
+    pr('open-new-head', 2, { sourceCommit: 'bbb' }),
+    pr('merging-open', 3, { pullRequestId: 2, sourceCommit: 'ccc' }),
+    pr('merged', 4, { pullRequestId: 2, status: 'completed', sourceCommit: 'ccc', mergeCommit: 'ddd' }),
+    pr('draft', 5, { pullRequestId: 3, isDraft: true, sourceCommit: 'eee' }),
+  ]);
+  const badges = (commits?: string[]) =>
+    store.commitActivity('one', commits).map(({ sha, event }) => [sha, event.id, event.data?.status, event.data?.isDraft ?? false]);
+  assert.deepEqual(badges(), [
+    ['eee', 'draft', 'active', true],
+    ['ddd', 'merged', 'completed', false],
+    ['bbb', 'open-new-head', 'active', false],
+  ]);
+  assert.deepEqual(badges(['aaa', 'ccc']), []);
+  assert.deepEqual(badges(['bbb']), [['bbb', 'open-new-head', 'active', false]]);
+  store.close();
+});
