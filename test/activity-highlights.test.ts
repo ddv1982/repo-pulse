@@ -746,3 +746,101 @@ test('Git Graph badges an open PR on its current source commit only', () => {
   assert.deepEqual(badges(['bbb']), [['bbb', 'open-new-head', 'active', false]]);
   store.close();
 });
+
+const tagged = (id: string, minute: number, name: string, fields: EventData = {}) =>
+  event(id, minute, 'tag', { evidence: 'push', change: 'created', name: `refs/tags/${name}`, newObjectId: 'a'.repeat(40), ...fields });
+const tagRun = (id: string, minute: number, name: string, revision: string, fields: EventData = {}) =>
+  run(id, minute, 9, 'failed', revision, { sourceBranch: `refs/tags/${name}`, reason: 'individualCI', ...fields });
+
+test('a failed run on a tag links to that tag row at its exact commit and keeps its own row', () => {
+  const store = createStore(':memory:', { highlights: true });
+  store.saveRepo(repo);
+  const commit = 'a'.repeat(40);
+  store.insertEvents([
+    tagged('light', 1, 'v1.2.3'),
+    tagRun('11', 2, 'v1.2.3', commit.toUpperCase()),
+    tagged('annotated', 3, 'v2.0.0', { newObjectId: 'b'.repeat(40), peeledObjectId: 'c'.repeat(40) }),
+    tagRun('12', 4, 'v2.0.0', 'c'.repeat(40)),
+  ]);
+  const items = store.queryActivity().items;
+  assert.deepEqual(ids(items), ['12', 'annotated', '11', 'light']);
+  assert.equal(items.find(item => item.id === '11')?.ciHost, 'light');
+  assert.equal(items.find(item => item.id === '12')?.ciHost, 'annotated');
+  for (const id of ['light', 'annotated']) assert.equal(items.find(item => item.id === id)?.relatedCi, undefined);
+  store.close();
+});
+
+test('a failed tag run gets no tag link without one exact match', () => {
+  const store = createStore(':memory:', { highlights: true });
+  store.saveRepo(repo);
+  store.saveRepo({ ...repo, id: 'two', name: 'Two', azureId: 'b', webUrl: 'https://dev.azure.com/org/P/_git/Two' });
+  store.insertEvents([
+    tagged('moved', 1, 'v1', { change: 'moved', newObjectId: 'b'.repeat(40) }),
+    tagRun('21', 2, 'v1', 'a'.repeat(40)),
+    tagged('annotated', 3, 'v2', { newObjectId: 'b'.repeat(40) }),
+    tagRun('22', 4, 'v2', 'c'.repeat(40)),
+    tagged('deleted', 5, 'v3', { change: 'deleted' }),
+    tagRun('23', 6, 'v3', 'a'.repeat(40)),
+    tagged('twice-a', 7, 'v4'),
+    tagged('twice-b', 8, 'v4'),
+    tagRun('24', 9, 'v4', 'a'.repeat(40)),
+    { ...tagged('other-repo', 10, 'v5'), repoId: 'two' },
+    tagRun('25', 11, 'v5', 'a'.repeat(40)),
+  ]);
+  const items = store.queryActivity().items;
+  for (const id of ['21', '22', '23', '24', '25']) {
+    const failure = items.find(item => item.id === id);
+    assert.ok(failure, id);
+    assert.equal(failure.ciHost, undefined, id);
+  }
+  store.close();
+});
+
+test('an annotated tag pushed without its commit links through the cached ref of that exact tag object', () => {
+  const store = createStore(':memory:', { highlights: true });
+  store.saveRepo(repo);
+  const ref = (name: string, objectId: string, peeledObjectId: string) => ({
+    type: 'ref' as const,
+    id: `refs/tags/${name}`,
+    data: { name: `refs/tags/${name}`, objectId, peeledObjectId },
+  });
+  store.commitPage({
+    repoId: repo.id,
+    entities: [ref('v3.0.0', 'B'.repeat(40), 'c'.repeat(40)), ref('v4.0.0', 'e'.repeat(40), 'c'.repeat(40))],
+  });
+  store.insertEvents([
+    tagged('annotated', 1, 'v3.0.0', { newObjectId: 'b'.repeat(40) }),
+    tagRun('31', 2, 'v3.0.0', 'c'.repeat(40)),
+    tagged('replaced', 3, 'v4.0.0', { newObjectId: 'd'.repeat(40) }),
+    tagRun('32', 4, 'v4.0.0', 'c'.repeat(40)),
+  ]);
+  const items = store.queryActivity().items;
+  assert.equal(items.find(item => item.id === '31')?.ciHost, 'annotated');
+  assert.equal(items.find(item => item.id === '32')?.ciHost, undefined);
+  store.close();
+});
+
+test('a peeled commit cached after Highlights were read links the failed tag run on the next read', () => {
+  const store = createStore(':memory:', { highlights: true });
+  store.saveRepo(repo);
+  store.insertEvents([tagged('annotated', 1, 'v5.0.0', { newObjectId: 'b'.repeat(40) }), tagRun('41', 2, 'v5.0.0', 'c'.repeat(40))]);
+  assert.equal(store.queryActivity().items.find(item => item.id === '41')?.ciHost, undefined);
+  const data = { name: 'refs/tags/v5.0.0', objectId: 'b'.repeat(40), peeledObjectId: 'c'.repeat(40) };
+  store.commitPage({ repoId: repo.id, entities: [{ type: 'ref', id: data.name, data }] });
+  assert.equal(store.queryActivity().items.find(item => item.id === '41')?.ciHost, 'annotated');
+  store.close();
+});
+
+test('a tag replaced by another tag object at the same commit drops the link on the next read', () => {
+  const store = createStore(':memory:', { highlights: true });
+  store.saveRepo(repo);
+  const name = 'refs/tags/v6.0.0';
+  const cache = (objectId: string) =>
+    store.commitPage({ repoId: repo.id, entities: [{ type: 'ref', id: name, data: { name, objectId, peeledObjectId: 'c'.repeat(40) } }] });
+  cache('b'.repeat(40));
+  store.insertEvents([tagged('annotated', 1, 'v6.0.0', { newObjectId: 'b'.repeat(40) }), tagRun('51', 2, 'v6.0.0', 'c'.repeat(40))]);
+  assert.equal(store.queryActivity().items.find(item => item.id === '51')?.ciHost, 'annotated');
+  cache('e'.repeat(40));
+  assert.equal(store.queryActivity().items.find(item => item.id === '51')?.ciHost, undefined);
+  store.close();
+});

@@ -1127,3 +1127,44 @@ test('live pushes to an open PR show as one unread New revision row in Activity'
   await expect(page.locator('li[data-event-id="revision-base"]')).toHaveCount(0);
   await capture(row, 'new-revision-pr.png');
 });
+
+test('a failed CI run on a tag links to the tag it tested', async t => {
+  const { page, runtime } = await setup(t, true, { highlights: true });
+  const commit = 'f'.repeat(40);
+  const base = { repoId: 'demo-billing', seen: false, imported: false };
+  runtime.store.insertEvents([
+    {
+      ...base,
+      id: 'example-tag',
+      kind: 'tag',
+      title: 'New tag · v9.1.0',
+      branch: 'v9.1.0',
+      time: '2026-11-20T09:00:00.000Z',
+      data: { evidence: 'push', change: 'created', name: 'refs/tags/v9.1.0', newObjectId: commit },
+    },
+    {
+      ...base,
+      id: 'example-tag-ci',
+      kind: 'build',
+      title: 'example-release-ci',
+      time: '2026-11-20T09:10:00.000Z',
+      data: {
+        buildId: 950,
+        definition: { id: 95, name: 'example-release-ci' },
+        sourceBranch: 'refs/tags/v9.1.0',
+        sourceVersion: commit,
+        reason: 'individualCI',
+        buildStartedAt: '2026-11-20T09:01:00.000Z',
+        status: 'completed',
+        result: 'failed',
+      },
+    },
+  ]);
+  await page.goto(`${runtime.url}/#activity`);
+  await page.reload();
+  const host = page.locator('li[data-event-id="example-tag-ci"] .ci-host');
+  await expect(host).toHaveText('View tested change');
+  await capture(page.locator('li[data-event-id="example-tag-ci"]'), 'tag-ci-link.png');
+  await host.click();
+  await expect(page).toHaveURL(/#event\/example-tag$/);
+});
