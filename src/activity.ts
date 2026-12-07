@@ -144,6 +144,7 @@ export type CiResult = {
 };
 export type HighlightReason =
   | 'open'
+  | 'new-revision'
   | 'review-ready'
   | 'merged'
   | 'abandoned'
