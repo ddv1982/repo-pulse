@@ -435,6 +435,7 @@ function renderKind(record: ActivityItem, tone: string) {
     record.data?.pullRequestCreatedAt &&
     new Date(record.time).valueOf() === Date.parse(record.data.pullRequestCreatedAt);
   const highlightLabels: Partial<Record<NonNullable<ActivityItem['highlight']>, string>> = {
+    open: 'Already open',
     'review-ready': 'Ready for review',
     reopened: 'PR reopened',
     retargeted: 'PR retargeted',

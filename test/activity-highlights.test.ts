@@ -71,7 +71,7 @@ test('historical terminal PRs stay seen and live transitions preserve separate m
   ]);
   assert.deepEqual(
     store.queryActivity().items.map(item => item.highlight),
-    ['reopened', 'abandoned', 'review-approved', 'review-blocked', 'retargeted', 'review-ready', 'merged'],
+    ['reopened', 'abandoned', 'review-approved', 'review-blocked', 'retargeted', 'review-ready', 'merged', 'open'],
   );
   assert.equal(store.queryActivity({ view: 'new' }).total, 6);
   store.close();
@@ -497,5 +497,98 @@ test('first live approval after an imported baseline needs a recorded vote chang
   ]);
   assert.deepEqual(ids(store.queryActivity().items), ['other-pr', 'announcement']);
   assert.equal(store.queryActivity().items.find(item => item.id === 'announcement')?.highlight, 'review-approved');
+  store.close();
+});
+
+test('a PR already open before monitoring stays in Highlights until a live milestone or closure replaces it', () => {
+  const store = createStore(':memory:', { highlights: true });
+  store.saveRepo(repo);
+  store.insertEvents([
+    { ...pr('open', 1, { sourceCommit: 'head' }), imported: true },
+    { ...pr('draft', 2, { pullRequestId: 2, isDraft: true }), imported: true },
+    { ...pr('before-merge', 3, { pullRequestId: 3 }), imported: true },
+    pr('merged-live', 4, { pullRequestId: 3, status: 'completed' }),
+    { ...pr('before-draft', 5, { pullRequestId: 4 }), imported: true },
+    pr('now-draft', 6, { pullRequestId: 4, isDraft: true }),
+    { ...pr('before-retarget', 7, { pullRequestId: 5 }), imported: true },
+    pr('retargeted', 8, { pullRequestId: 5, targetRefName: 'refs/heads/release' }),
+  ]);
+  const page = store.queryActivity();
+  assert.deepEqual(
+    page.items.map(item => [item.id, item.highlight]),
+    [
+      ['retargeted', 'retargeted'],
+      ['merged-live', 'merged'],
+      ['open', 'open'],
+    ],
+  );
+  const open = page.items.find(item => item.id === 'open');
+  assert.equal(open?.imported, true);
+  assert.equal(open?.unseen, false);
+  assert.equal(store.queryActivity({ view: 'new' }).total, 2);
+  store.close();
+});
+
+test('branch CI of the one open PR on its source branch reports on the PR row against its source commit', () => {
+  const store = createStore(':memory:', { highlights: true });
+  store.saveRepo(repo);
+  const branch = { sourceBranch: feature, reason: 'individualCI' };
+  store.insertEvents([
+    { ...pr('open', 1, { sourceCommit: 'head' }), imported: true },
+    run('1', 2, 1, 'failed', 'older', branch),
+    run('2', 3, 1, 'succeeded', 'head', branch),
+    run('3', 4, 1, 'failed', 'head', branch),
+    run('4', 5, 1, 'succeeded', 'head', { ...branch, reason: 'manual' }),
+  ]);
+  const page = store.queryActivity();
+  assert.deepEqual(ids(page.items), ['3', 'open']);
+  const open = page.items.find(item => item.id === 'open');
+  assert.deepEqual(
+    open?.relatedCi?.map(ci => [ci.id, ci.outcome, ci.validation]),
+    [
+      ['3', 'failed', false],
+      ['2', 'passed', false],
+      ['1', 'failed', false],
+    ],
+  );
+  assert.equal(open?.imported, true);
+  assert.equal(page.items.find(item => item.id === '3')?.ciHost, 'open');
+  assert.ok(ids(store.relatedActivity(store.getEvent('open')!)).includes('2'));
+  store.close();
+});
+
+test('branch CI does not link to a PR when its branch is ambiguous, forked or the default branch', () => {
+  const store = createStore(':memory:', { highlights: true });
+  store.saveRepo(repo);
+  const shared = 'refs/heads/shared';
+  const forked = 'refs/heads/forked';
+  store.insertEvents([
+    pr('one', 1, { sourceRefName: shared, sourceCommit: 'head' }),
+    pr('two', 2, { pullRequestId: 2, sourceRefName: shared, sourceCommit: 'head' }),
+    pr('fork', 3, { pullRequestId: 3, sourceRefName: forked, sourceCommit: 'head', fork: { repository: 'elsewhere' } }),
+    run('1', 4, 1, 'failed', 'head', { sourceBranch: shared, reason: 'individualCI' }),
+    run('2', 5, 1, 'failed', 'head', { sourceBranch: forked, reason: 'individualCI' }),
+  ]);
+  const page = store.queryActivity();
+  assert.deepEqual(ids(page.items), ['fork', 'two', 'one']);
+  assert.ok(page.items.every(item => !item.relatedCi?.length));
+  store.close();
+});
+
+test('a branch failure on an unknown revision does not mute the first failure on the PR source commit', () => {
+  const store = createStore(':memory:', { highlights: true });
+  store.saveRepo(repo);
+  const branch = { sourceBranch: feature, reason: 'individualCI' };
+  store.insertEvents([
+    pr('ready', 1, { sourceCommit: 'head' }),
+    run('1', 2, 1, 'failed', 'unknown', branch),
+    run('2', 3, 1, 'failed', 'head', branch),
+  ]);
+  const page = store.queryActivity();
+  assert.equal(
+    page.items.find(item => item.id === 'ready')?.events.some(event => event.id === '2'),
+    true,
+  );
+  assert.ok(!page.items.some(item => item.id === '1' || item.events.some(event => event.id === '1')));
   store.close();
 });

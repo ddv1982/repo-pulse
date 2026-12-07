@@ -1052,3 +1052,47 @@ test('each rare piece of a row has its place', async t => {
   await expect(imported.locator('.seen-toggle, [aria-pressed], input[type="checkbox"]')).toHaveCount(0);
   await expect(imported.locator('.rowact > .slot')).toHaveCount(2);
 });
+
+test('a PR already open before monitoring shows in Imported history with its branch CI', async t => {
+  const { page, runtime } = await setup(t, true, { highlights: true });
+  const ref = 'refs/heads/feature/example-change';
+  const head = 'e'.repeat(40);
+  const base = { repoId: 'demo-billing', branch: 'feature/example-change', imported: true, seen: true };
+  runtime.store.insertEvents([
+    {
+      ...base,
+      id: 'already-open-pr',
+      kind: 'pr',
+      title: 'PR 640 · Example open change',
+      time: '2026-11-20T09:00:00.000Z',
+      data: { pullRequestId: 640, status: 'active', sourceRefName: ref, targetRefName: 'refs/heads/main', sourceCommit: head },
+    },
+    {
+      ...base,
+      id: 'already-open-ci',
+      kind: 'build',
+      title: 'example-ci',
+      time: '2026-11-21T09:05:00.000Z',
+      data: {
+        buildId: 940,
+        definition: { id: 94, name: 'example-ci' },
+        sourceBranch: ref,
+        sourceVersion: head,
+        reason: 'individualCI',
+        buildStartedAt: '2026-11-21T09:00:00.000Z',
+        status: 'completed',
+        result: 'succeeded',
+      },
+    },
+  ]);
+  await page.goto(`${runtime.url}/#activity`);
+  await page.reload();
+  const history = page.locator('details[data-group="imported-history"]');
+  const row = history.locator('li[data-event-id="already-open-pr"]');
+  await expect(row).toHaveCount(1);
+  await history.locator(':scope > summary').click();
+  await expect(row).toContainText('Already open');
+  await row.getByRole('button', { name: 'CI · 1 run' }).click();
+  await expect(row.getByRole('button', { name: /^Branch CI passed/ })).toBeVisible();
+  await capture(row, 'already-open-pr.png');
+});
