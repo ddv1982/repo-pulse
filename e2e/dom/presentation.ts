@@ -816,7 +816,7 @@ test('Activity distinguishes tag events and tag builds from branch activity', as
   ];
   const doc = parse(t, renderFeed(state, view));
   // Lone rows draw no tree marker; rows on a drawn lane keep theirs.
-  assert.equal((await all(row(doc, 'tag'), '.tree .tag-mark')).length, 0);
+  assert.equal((await all(row(doc, 'tag'), '.tree g > *')).length, 0);
   assert.equal((await all(row(doc, 'tag'), '.kind svg')).length, 1);
   assert.match(await text(row(doc, 'tag')), /Points at aaaaaaa/);
   assert.equal(await text(one(row(doc, 'tag'), '.title')), 'v1');

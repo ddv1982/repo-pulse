@@ -123,7 +123,7 @@ test("each row's tree node sits on the first line of its kind label wherever the
     await page.setViewportSize({ width, height: 900 });
     const offsets = await page.locator('.with-tree li.row').evaluateAll(rows =>
       rows.flatMap(row => {
-        const node = row.querySelector(':scope > svg.tree > g > :is(circle, rect, g.tag-mark)');
+        const node = row.querySelector(':scope > svg.tree > g > :is(circle, rect)');
         const kind = row.querySelector('.kind');
         if (!node || !kind) return [];
         const box = node.getBoundingClientRect();

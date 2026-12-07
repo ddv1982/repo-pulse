@@ -140,7 +140,7 @@
 .tree-pass line.default-lane {
   stroke-width: 2.5;
 }
-:root:not(.dark) .tree :is(line:not(.default-lane), path:not(.tag-mark path)),
+:root:not(.dark) .tree :is(line:not(.default-lane), path),
 :root:not(.dark) .tree-pass line:not(.default-lane) {
   stroke-width: 2;
 }
@@ -172,11 +172,6 @@
 .tree-key .dot {
   stroke: var(--row-bg, var(--card));
   stroke-width: 1.5;
-}
-.tree .tag-mark path {
-  color: var(--muted-foreground);
-  stroke-width: 1.2;
-  vector-effect: non-scaling-stroke;
 }
 .tree .hole,
 .tree-key .hole {
