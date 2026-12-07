@@ -45,7 +45,7 @@ export function createStoreQueries({ q }: StoreDb, events: Pick<StoreEvents, 'hy
     const merge = "lower(json_extract(e.data,'$.data.mergeCommit'))";
     const head = "lower(json_extract(data,'$.data.sourceCommit'))";
     return q(`WITH latest_pr AS (
-      SELECT e.id,e.data,m.observed,m.time,ROW_NUMBER() OVER (PARTITION BY json_extract(e.data,'$.data.pullRequestId')
+      SELECT e.id,e.data,m.observed,m.time,ROW_NUMBER() OVER (PARTITION BY CAST(json_extract(e.data,'$.data.pullRequestId') AS TEXT)
         ORDER BY m.observed DESC,m.time DESC,e.id DESC) AS position
       FROM events e JOIN activity_members m ON m.event_id=e.id WHERE e.repo_id=? AND m.kind='pr'
     ), matching AS (
