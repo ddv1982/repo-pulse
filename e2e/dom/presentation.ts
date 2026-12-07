@@ -804,9 +804,19 @@ test('Activity distinguishes tag events and tag builds from branch activity', as
     { id: 'push', kind: 'push', repoId: 'r', title: 'Pushed to hotfix/v1', branch: 'hotfix/v1', time },
     { id: 'main-1', kind: 'push', repoId: 'r', title: 'Pushed to main', branch: 'main', time },
     { id: 'main-2', kind: 'push', repoId: 'r', title: 'Pushed to main', branch: 'main', time },
+    {
+      id: 'lone-fail',
+      kind: 'build',
+      repoId: 'r',
+      title: 'Example CI',
+      branch: 'feature/lone',
+      time,
+      data: { sourceBranch: 'refs/heads/feature/lone', status: 'completed', result: 'failed' },
+    },
   ];
   const doc = parse(t, renderFeed(state, view));
-  assert.equal((await all(row(doc, 'tag'), '.tree .tag-mark')).length, 1);
+  // Lone rows draw no tree marker; rows on a drawn lane keep theirs.
+  assert.equal((await all(row(doc, 'tag'), '.tree .tag-mark')).length, 0);
   assert.equal((await all(row(doc, 'tag'), '.kind svg')).length, 1);
   assert.match(await text(row(doc, 'tag')), /Points at aaaaaaa/);
   assert.equal(await text(one(row(doc, 'tag'), '.title')), 'v1');
@@ -815,8 +825,10 @@ test('Activity distinguishes tag events and tag builds from branch activity', as
     await one(row(doc, 'tag-build'), '.ref-branch svg path').getAttribute('d'),
     await one(row(doc, 'tag'), '.kind svg path').getAttribute('d'),
   );
-  assert.equal((await all(row(doc, 'push'), '.tree .lane-none.dot')).length, 1);
-  assert.match(await text(one(doc, '.tree-legend')), /No branch line shown/);
+  assert.equal((await all(row(doc, 'push'), '.tree .dot')).length, 0);
+  assert.equal((await all(row(doc, 'main-1'), '.tree .dot')).length, 1);
+  assert.equal((await all(row(doc, 'lone-fail'), '.tree .lane-crit')).length, 1);
+  assert.doesNotMatch(await text(one(doc, '.tree-legend')), /No branch line shown/);
 });
 
 test('a grouped row counts its unread updates beside the title only when there is more than one', async t => {
