@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAzureCli } from '../server/azure-cli.ts';
-import { createRestReader, AZURE_DEVOPS_RESOURCE } from '../server/azure-rest.ts';
+import { createRestReader, AZURE_DEVOPS_RESOURCE, azureProfileStamp } from '../server/azure-rest.ts';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { azureRead, type AzureArea, type AzureResource } from '../server/azure-reads.ts';
 import { portOf } from './fixtures/access.ts';
 import { fakeTimer, present, stub, type Thrown } from './fixtures/typed.ts';
@@ -34,6 +37,7 @@ function harness({
   tokenOutput,
   tokenDelay = false,
   setTimer,
+  profileStamp,
 }: {
   responses?: FakeResponse[] | ((init: SentInit) => FakeResponse);
   expiresIn?: number;
@@ -41,6 +45,7 @@ function harness({
   tokenOutput?: (call: number) => unknown;
   tokenDelay?: boolean;
   setTimer?: (callback: () => void, ms: number) => NodeJS.Timeout;
+  profileStamp?: () => string | undefined;
 } = {}) {
   let time = start;
   const requests: { url: string; init: SentInit }[] = [],
@@ -73,7 +78,7 @@ function harness({
     };
     return new Response(JSON.stringify(next.body ?? {}), responseInit);
   };
-  const reader = createRestReader({ cliExecutor, fetch, now: () => time });
+  const reader = createRestReader({ cliExecutor, fetch, now: () => time, ...(profileStamp && { profileStamp }) });
   const cli = createAzureCli({
     executor: cliExecutor,
     reader,
@@ -520,4 +525,65 @@ test('REST responses over 16 MiB are rejected by Content-Length and by streamed 
   const stream = new ReadableStream({ pull: controller => (sent++ < 17 ? controller.enqueue(chunk) : controller.close()) });
   await assert.rejects(read(new Response(stream, { status: 200 })), tooLarge);
   assert.deepEqual(await read(new Response('\uFEFF{"value":[]}', { status: 200 })), { value: [] });
+});
+
+const bearers = (requests: { init: SentInit }[]) => requests.map(request => request.init.headers.authorization);
+const tokenFetches = (cliCalls: string[][]) => cliCalls.filter(args => args[1] === 'get-access-token').length;
+// Each read names its own repository: the CLI layer answers a repeated identical read without sending it.
+let reads = 0;
+const refsRead = () => invoke('git', 'refs', ['project=P', `repositoryId=r${++reads}`]);
+
+test('a changed Azure CLI profile drops the cached token, so the next read uses the account now signed in', async () => {
+  let profile: string | undefined = 'signed-in-as-a';
+  const { cli, requests, cliCalls } = harness({ profileStamp: () => profile });
+  await cli.read(refsRead());
+  await cli.read(refsRead());
+  assert.equal(tokenFetches(cliCalls), 1, 'without a switch the token is reused');
+  profile = 'signed-in-as-b';
+  await cli.read(refsRead());
+  await cli.read(refsRead());
+  assert.deepEqual(bearers(requests), [`Bearer ${TOKEN}-1`, `Bearer ${TOKEN}-1`, `Bearer ${TOKEN}-2`, `Bearer ${TOKEN}-2`]);
+  // A profile that cannot be read says nothing about a switch, so the token stays.
+  profile = undefined;
+  await cli.read(refsRead());
+  assert.equal(tokenFetches(cliCalls), 2);
+  cli.close();
+});
+
+test('a profile change during a token fetch renews the token on the following read', async () => {
+  let profile = 'signed-in-as-a';
+  const { cli, requests, cliCalls } = harness({
+    profileStamp: () => profile,
+    // The switch lands while the CLI is fetching, so the fetched token may belong to either account.
+    tokenOutput: call => {
+      if (call === 1) profile = 'signed-in-as-b';
+      return undefined;
+    },
+  });
+  await cli.read(refsRead());
+  await cli.read(refsRead());
+  await cli.read(refsRead());
+  assert.equal(tokenFetches(cliCalls), 2, 'the token is stamped with the profile its fetch began under');
+  assert.deepEqual(bearers(requests), [`Bearer ${TOKEN}-1`, `Bearer ${TOKEN}-2`, `Bearer ${TOKEN}-2`]);
+  cli.close();
+});
+
+test('the profile stamp follows azureProfile.json in the CLI config folder and is undefined without it', t => {
+  const home = mkdtempSync(join(tmpdir(), 'repo-pulse-azure-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const configured = join(home, 'custom');
+  const stamp = azureProfileStamp({ AZURE_CONFIG_DIR: configured }, home);
+  assert.equal(stamp(), undefined, 'no profile file yet');
+  mkdirSync(configured, { recursive: true });
+  writeFileSync(join(configured, 'azureProfile.json'), '{"subscriptions":[{"user":{"name":"a@example.test"}}]}');
+  const first = stamp();
+  assert.ok(first);
+  assert.equal(stamp(), first, 'unchanged file, same stamp');
+  writeFileSync(join(configured, 'azureProfile.json'), '{"subscriptions":[{"user":{"name":"bb@example.test"}}]}');
+  assert.notEqual(stamp(), first, 'a rewrite with another account changes the stamp');
+  // Without AZURE_CONFIG_DIR the CLI uses .azure in the home folder.
+  const fallback = azureProfileStamp({}, home);
+  mkdirSync(join(home, '.azure'));
+  writeFileSync(join(home, '.azure', 'azureProfile.json'), '{}');
+  assert.ok(fallback());
 });

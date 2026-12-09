@@ -8,7 +8,7 @@ import { lockDatabase } from './database-lock.ts';
 import { createSync } from './sync.ts';
 import { createNormalizer } from './normalize.ts';
 import { createAzureCli, defaultExecutor } from './azure-cli.ts';
-import { createRestReader, useSystemNetworkSettings } from './azure-rest.ts';
+import { azureProfileStamp, createRestReader, useSystemNetworkSettings } from './azure-rest.ts';
 import { createAzureClient, type AzureProvider } from './azure-client.ts';
 import { discoverRepositories } from './repositories.ts';
 import { seedDemo, demoProvider, demoSync, NOT_IN_DEMO } from './demo.ts';
@@ -151,7 +151,7 @@ async function startLocked(
     ? null
     : createAzureCli({
         executor: defaultExecutor,
-        reader: createRestReader({ cliExecutor: defaultExecutor }),
+        reader: createRestReader({ cliExecutor: defaultExecutor, profileStamp: azureProfileStamp() }),
         limitPerMinute: 60,
         concurrency: 4,
       });

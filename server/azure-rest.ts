@@ -1,11 +1,15 @@
 import { setGlobalProxyFromEnv } from 'node:http';
+import { statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import tls from 'node:tls';
 import { classifyCliError, cliError, failure, type FailureCode } from './azure-cli.ts';
 import { InvalidRoute, readUrl, type AzureRead } from './azure-reads.ts';
 import { isRecord } from './azure-records.ts';
 import type { Executor, ExecutorOptions, Reader } from './azure-cli.ts';
 
-type CachedToken = { value: string; expiresAt: number };
+/** `profile` is the Azure CLI profile stamp when the token was fetched, undefined when it could not be read. */
+type CachedToken = { value: string; expiresAt: number; profile: string | undefined };
 
 /** The Microsoft Entra application ID of Azure DevOps, the audience of its access tokens. */
 export const AZURE_DEVOPS_RESOURCE = '499b84ac-1321-427f-aa17-267ca6975798';
@@ -94,17 +98,39 @@ async function readJsonBody(response: Response, maxBytes: number) {
  * Every failure leaves here already classified: an HTTP status by its number, a token az could not give by az's own
  * output, and a request that got no answer as closed, timed out or unavailable.
  */
+/**
+ * Reads the Azure CLI profile, which `az login` and `az account set` rewrite, as a stamp that changes when they do. The
+ * CLI keeps it in `AZURE_CONFIG_DIR`, else `.azure` in the home folder; the app starts `az` with its own environment.
+ */
+export function azureProfileStamp(env: NodeJS.ProcessEnv = process.env, home = homedir()) {
+  const path = join(env.AZURE_CONFIG_DIR || join(home, '.azure'), 'azureProfile.json');
+  return () => {
+    try {
+      const stat = statSync(path, { throwIfNoEntry: false });
+      return stat ? [stat.mtimeMs, stat.ctimeMs, stat.size, stat.ino].join(':') : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+}
+
 export function createRestReader({
   cliExecutor,
   fetch = globalThis.fetch,
   now = Date.now,
+  profileStamp = () => undefined,
 }: {
   cliExecutor: Executor;
   fetch?: typeof globalThis.fetch;
   now?: () => number;
+  /** Changes when `az login` or `az account set` switches the CLI's account; undefined when it cannot be read. */
+  profileStamp?: () => string | undefined;
 }): Reader {
   let token: CachedToken | undefined, renewal: Promise<string> | undefined;
   function accessToken(options: ExecutorOptions) {
+    const profile = profileStamp();
+    // A token fetched before an account switch would keep reading as the previous account until it expires.
+    if (token && profile !== undefined && token.profile !== undefined && token.profile !== profile) token = undefined;
     if (token && token.expiresAt - RENEW_BEFORE_MS > now()) return Promise.resolve(token.value);
     renewal ||= Promise.resolve()
       .then(() =>
@@ -129,7 +155,7 @@ export function createRestReader({
               ? Date.parse(expiresOn)
               : NaN;
         if (typeof accessToken !== 'string' || !accessToken || !Number.isFinite(expiresAt)) throw failure('AUTH_REQUIRED');
-        token = { value: accessToken, expiresAt };
+        token = { value: accessToken, expiresAt, profile };
         return token.value;
       })
       .finally(() => {
