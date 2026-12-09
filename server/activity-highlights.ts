@@ -384,6 +384,7 @@ function projectCi(
         ? { fold: { runKey: run.key, hostKey: host.key, hostId: host.event.id } }
         : {}),
     });
+  const firstQueued = firstQueuedCommits(builds);
   for (const entry of builds) {
     const { event, status } = entry;
     if (!['succeeded', 'failed', 'partially-succeeded', 'queued', 'running', 'canceling'].includes(status)) continue;
@@ -400,7 +401,10 @@ function projectCi(
     const history = pullRequests.get(pr) ?? [];
     const evidence = validationRevision(entry, history, commit);
     const latest = history.findLast(item => !item.event.imported) ?? history.at(-1);
-    const link = validationLink(entry, latest, evidence, commit);
+    const head = validation
+      ? undefined
+      : firstQueued.get(landingKey(event.repoId, event.data?.sourceBranch, latest?.event.data?.sourceCommit));
+    const link = validationLink(entry, latest, evidence, commit, head);
     const current = latest?.event.data?.status === 'active' && evidence.revision >= 0 && !link.stale && !link.revisionUnverified;
     // A branch run counts only for the PR's current source commit; others stay in the PR's CI history.
     if (activeCi(link) || (!validation && (!current || sha(latest?.event.data?.sourceCommit) !== link.sha))) {
@@ -414,6 +418,25 @@ function projectCi(
     attach(host, decision.recovered ? { ...link, outcome: 'passing again' } : link);
     if (decision.highlight) fail(entry, host, current);
   }
+}
+
+/**
+ * When each commit of a source branch was first queued for CI, by Azure's clock. A branch run queued before the PR
+ * head's first run tested a commit the head replaced, whether or not a PR snapshot ever recorded it. Only CI triggers
+ * count: a manual or scheduled run can retest the head after a newer push.
+ */
+function firstQueuedCommits(builds: Entry[]) {
+  const firstQueued = new Map<string, number>();
+  for (const { event } of builds) {
+    const queued = Date.parse(event.data?.buildStartedAt ?? '');
+    const ref = event.data?.sourceBranch;
+    const tested = sha(event.data?.sourceVersion);
+    const ci = ['individualCI', 'batchedCI'].includes(event.data?.reason ?? '');
+    if (!ci || !Number.isFinite(queued) || !ref?.startsWith('refs/heads/') || !tested) continue;
+    const key = landingKey(event.repoId, ref, tested);
+    firstQueued.set(key, Math.min(queued, firstQueued.get(key) ?? queued));
+  }
+  return firstQueued;
 }
 
 type PrCommit = 'previewCommit' | 'sourceCommit';
@@ -437,11 +460,13 @@ function validationLink(
   latest: Entry | undefined,
   { revision, stale }: ReturnType<typeof validationRevision>,
   commit: PrCommit,
+  headQueued?: number,
 ) {
   const link = ciLink(entry, commit === 'previewCommit', false, revision, stale);
   const preview = latest?.event.data?.status === 'active' ? sha(latest.event.data[commit]) : undefined;
   if (preview && link.sha !== preview) {
-    if (revision >= 0) link.stale = true;
+    const queued = Date.parse(entry.event.data?.buildStartedAt ?? '');
+    if (revision >= 0 || (headQueued !== undefined && queued < headQueued)) link.stale = true;
     else link.revisionUnverified = true;
   }
   return link;

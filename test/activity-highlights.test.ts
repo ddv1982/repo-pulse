@@ -855,3 +855,83 @@ test('marking a row seen keeps a filtered Highlights cursor valid', () => {
   assert.deepEqual(ids(store.queryActivity({ limit: 1, activityFilter: 'push', cursor: page.nextCursor ?? undefined }).items), ['first']);
   store.close();
 });
+
+const branchCi = { sourceBranch: feature, reason: 'individualCI' };
+const ciOf = (store: ReturnType<typeof createStore>, host: string) => store.queryActivity().items.find(item => item.id === host);
+const staleness = (item: ReturnType<typeof ciOf>) => item?.relatedCi?.map(ci => [ci.id, Boolean(ci.stale)]);
+
+test('a branch run queued before the head was first built reads as an earlier revision, recorded or not', () => {
+  const store = createStore();
+  store.saveRepo(repo);
+  store.insertEvents([
+    pr('first', 1, { sourceCommit: 'c1' }),
+    run('1', 2, 1, 'succeeded', 'c1', branchCi),
+    run('2', 3, 1, 'failed', 'c2', branchCi),
+    run('3', 4, 1, 'succeeded', 'c3', branchCi),
+    pr('pushed', 5, { sourceCommit: 'c3' }),
+  ]);
+  const host = ciOf(store, 'pushed');
+  assert.deepEqual(staleness(host)?.sort(), [
+    ['1', true],
+    ['2', true],
+    ['3', false],
+  ]);
+  assert.deepEqual(
+    host?.ciSummary?.results.map(result => [result.run.id, result.tone]),
+    [['3', 'ok']],
+  );
+  // A failure queued after the head's run, before the next PR poll, may be a newer head: it stays unverified.
+  store.insertEvents([run('4', 6, 1, 'failed', 'c4', branchCi)]);
+  const later = ciOf(store, 'pushed');
+  assert.equal(later?.relatedCi?.find(ci => ci.id === '4')?.stale, undefined);
+  assert.deepEqual(
+    later?.ciSummary?.results.map(result => [result.run.id, result.note]),
+    [['4', 'revision unknown']],
+  );
+  store.close();
+});
+
+test('an unrecorded branch run stays unverified without an earlier start than a head run', () => {
+  const cases: [string, ActivityEvent[]][] = [
+    ['no head run yet', [run('2', 3, 1, 'failed', 'c2', branchCi)]],
+    ['same queue time', [run('2', 4, 1, 'failed', 'c2', branchCi), run('3', 4, 1, 'succeeded', 'c3', branchCi)]],
+    [
+      'no start time',
+      [run('2', 3, 1, 'failed', 'c2', { ...branchCi, buildStartedAt: undefined }), run('3', 4, 1, 'succeeded', 'c3', branchCi)],
+    ],
+    // Validation runs test the merge preview, which also moves with the target branch, so they keep today's rule.
+    ['validation run', [run('2', 3, 1, 'failed', 'p2'), run('3', 4, 1, 'succeeded', 'p3')]],
+    ['validation run without a SHA', [run('2', 3, 1, 'failed', ''), run('3', 4, 1, 'succeeded', 'p3')]],
+    // A manual or scheduled run can retest the head after a newer push, so only CI triggers date the head.
+    [
+      'manual head run',
+      [run('2', 3, 1, 'failed', 'c2', branchCi), run('3', 4, 1, 'succeeded', 'c3', { sourceBranch: feature, reason: 'manual' })],
+    ],
+  ];
+  for (const [label, runs] of cases) {
+    const store = createStore();
+    store.saveRepo(repo);
+    store.insertEvents([
+      pr('first', 1, { sourceCommit: 'c1', previewCommit: 'p1' }),
+      pr('pushed', 5, { sourceCommit: 'c3', previewCommit: 'p3' }),
+      ...runs,
+    ]);
+    const earlier = ciOf(store, 'pushed')?.relatedCi?.find(ci => ci.id === '2');
+    assert.ok(earlier, label);
+    assert.equal(earlier.stale, undefined, label);
+    store.close();
+  }
+});
+
+test('a manual run of the head commit does not move when the head was first built', () => {
+  const store = createStore();
+  store.saveRepo(repo);
+  store.insertEvents([
+    pr('first', 1, { sourceCommit: 'c1' }),
+    run('1', 2, 1, 'succeeded', 'c3', { sourceBranch: feature, reason: 'manual' }),
+    run('2', 3, 1, 'failed', 'c2', branchCi),
+    run('3', 4, 1, 'succeeded', 'c3', branchCi),
+    pr('pushed', 5, { sourceCommit: 'c3' }),
+  ]);
+  assert.equal(ciOf(store, 'pushed')?.relatedCi?.find(ci => ci.id === '2')?.stale, true);
+});
