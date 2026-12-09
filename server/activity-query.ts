@@ -130,19 +130,19 @@ function highlightScope(
   needles: string[],
   names: string[],
   filter: ActivityFilter,
-  highlights: ReturnType<typeof activityHighlights> | undefined,
+  highlights: ReturnType<typeof activityHighlights>,
 ) {
   const ciFilter = (filter.type === 'kind' && filter.id === 'build') || filter.type === 'status';
-  const ids = highlights && [...highlights.keys()];
-  if (highlights && ids && ciFilter) {
+  const ids = [...highlights.keys()];
+  if (ciFilter) {
     for (const { ci } of highlights.values()) for (const run of ci ?? []) ids.push(run.id);
   }
   const scope = memberScope(through, selected, needles, names, ids);
-  if (highlights && filter.type === 'all' && !needles.length && !names.length) {
+  if (filter.type === 'all' && !needles.length && !names.length) {
     const folds = ciFolds(highlights);
     if (folds.size) scope.folds = folds;
   }
-  if (highlights && filter.type === 'kind' && filter.id === 'push') {
+  if (filter.type === 'kind' && filter.id === 'push') {
     scope.scope += ' AND m.event_id IN (SELECT value FROM json_each(?))';
     scope.params.push(JSON.stringify([...highlights.keys()]));
   }
@@ -428,7 +428,6 @@ export function createActivityQuery(
   db: import('node:sqlite').DatabaseSync,
   hydrate: (row: SqlRow) => ActivityEvent,
   requireRepo: (repoId: string) => unknown,
-  activityRevision: () => string,
   contentRevision: () => string,
   seenRevision: () => string,
 ) {
