@@ -50,16 +50,20 @@ Decided on 2026-12-09: the owner asked for a full send without choosing, so the 
 
 ## Phase 1: label every earlier branch run (one PR)
 
-- [ ] Test first, seen failing: open PR with head C3; branch runs on C1 (a recorded revision, passed), C2 (never recorded, failed, queued before C3's run) and C3 (passed). `relatedCi` marks C1 and C2 `stale`, C3 not, and `ciSummary` is C3 alone with tone `ok`
-- [ ] Guard test: a failing branch run on C4, queued after C3's run while the latest snapshot still names C3, stays not stale and headlines with the "revision unknown" note
-- [ ] Guard test: with no run yet for the head commit, an earlier unrecorded run stays `revisionUnverified` (not stale)
-- [ ] Guard test: a run queued at the same time as the head's first run, or without `buildStartedAt`, stays not stale
-- [ ] Guard test: a PR validation run without a SHA, or on an unrecorded preview, keeps today's behaviour (not stale)
-- [ ] Implement: in `projectCi`, record the earliest `buildStartedAt` per (repository, source branch, commit) for branch runs; `validationLink` uses it for branch runs only
-- [ ] Existing tests unchanged and passing, including `CI heads by revision and start evidence` (validation runs)
-- [ ] `npm run check:types`, `npm run lint`, `npm test`, `npm run test:ui` pass
-- [ ] Local check on a copy of the live database (never committed): the PR's CI history labels every run except the head build "on earlier revision"; count runs whose label changed across all repositories and spot-check a sample
+- [x] Test first, seen failing: open PR with head C3; branch runs on C1 (a recorded revision, passed), C2 (never recorded, failed, queued before C3's run) and C3 (passed). `relatedCi` marks C1 and C2 `stale`, C3 not, and `ciSummary` is C3 alone with tone `ok`
+- [x] Guard test: a failing branch run on C4, queued after C3's run while the latest snapshot still names C3, stays not stale and headlines with the "revision unknown" note
+- [x] Guard test: with no run yet for the head commit, an earlier unrecorded run stays `revisionUnverified` (not stale)
+- [x] Guard test: a run queued at the same time as the head's first run, or without `buildStartedAt`, stays not stale
+- [x] Guard test: a PR validation run without a SHA, or on an unrecorded preview, keeps today's behaviour (not stale)
+- [x] Implement: in `projectCi`, record the earliest `buildStartedAt` per (repository, source branch, commit) for branch runs; `validationLink` uses it for branch runs only
+- [x] Existing tests unchanged and passing, including `CI heads by revision and start evidence` (validation runs)
+- [x] `npm run check:types`, `npm run lint`, `npm test`, `npm run test:ui` pass
+- [x] Local check on a copy of the live database (never committed): the PR's CI history labels every run except the head build "on earlier revision"; count runs whose label changed across all repositories and spot-check a sample
 
 Out of scope: PR validation runs, using push events as evidence (feature-branch pushes are not in the highlights
 projection today), failure highlighting (`current` already excludes non-head branch runs), how stale runs render, CI
 history ordering, any change to runs with no active PR.
+
+Result of the live-database check (2026-12-09, local copy): 3 of 673 attached runs changed, all from current to
+"on earlier revision", on 2 PRs; no CI summary changed. The PR observed earlier now labels every run except its head
+build "on earlier revision".
