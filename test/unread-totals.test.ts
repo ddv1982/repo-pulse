@@ -7,15 +7,17 @@ import { stub } from './fixtures/typed.ts';
 
 const repo = stub<Repository>({ id: 'repo', name: 'Repo', azureId: 'a' });
 const base = Date.parse('2026-11-20T08:00:00Z');
+// Pushes to the default branch, so each one is a Highlights row.
 const push = (id: string, minute: number): ActivityEvent => ({
   id,
   repoId: repo.id,
   kind: 'push',
   title: id,
   summary: '',
-  branch: `feature/${id}`,
+  branch: 'main',
   time: new Date(base + minute * 60000).toISOString(),
   observedAt: new Date(base + minute * 60000).toISOString(),
+  data: { refUpdates: [{ name: 'refs/heads/main', oldObjectId: 'a'.repeat(40), newObjectId: 'b'.repeat(40) }] },
 });
 
 // The reported case: the newest 53 updates are seen, 235 older ones are still unread.

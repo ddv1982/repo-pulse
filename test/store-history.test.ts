@@ -16,17 +16,28 @@ import { slow } from './fixtures/slow.ts';
 
 type Reviewer = NonNullable<EventData['reviewers']>[number];
 const repo = stub<Repository>({ id: 'repo', name: 'Repo', azureId: 'a' });
-const event = (id: string, extra: Partial<ActivityEvent> = {}): ActivityEvent => ({
-  id,
-  repoId: repo.id,
-  kind: 'push',
-  title: id,
-  summary: '',
-  branch: 'main',
-  time: '2026-11-17T10:00:00Z',
-  observedAt: '2026-11-17T10:00:00Z',
-  ...extra,
-});
+const mainUpdate = [{ name: 'refs/heads/main', oldObjectId: 'a'.repeat(40), newObjectId: 'b'.repeat(40) }];
+/**
+ * Highlights shows only decisions, so the defaults are ones: a push without its own ref updates moves the default
+ * branch, and a PR without a status is open and ready for review.
+ */
+const event = (id: string, extra: Partial<ActivityEvent> = {}): ActivityEvent => {
+  const pushed = (extra.kind ?? 'push') === 'push' && !extra.data?.refUpdates;
+  const opened = extra.kind === 'pr' && !extra.data?.status;
+  return {
+    id,
+    repoId: repo.id,
+    kind: 'push',
+    title: id,
+    summary: '',
+    branch: 'main',
+    time: '2026-11-17T10:00:00Z',
+    observedAt: '2026-11-17T10:00:00Z',
+    ...extra,
+    ...(pushed ? { data: { ...extra.data, refUpdates: mainUpdate } } : {}),
+    ...(opened ? { data: { ...extra.data, status: 'active' } } : {}),
+  };
+};
 const build = (id: string, status: string, extra: Partial<ActivityEvent> = {}) =>
   event(id, { kind: 'build', title: status, data: { buildId: 42, status }, ...extra });
 /** Writes a job of the retired merge type as store.saveJob wrote it, with no `nextAt` due at the epoch. */
@@ -44,14 +55,21 @@ const setup = () => {
   store.saveRepo(repo);
   return store;
 };
+const topicUpdate = [{ name: 'refs/heads/topic', oldObjectId: 'a'.repeat(40), newObjectId: 'c'.repeat(40) }];
+/** Pushes to the topic branch are Highlights rows while it is the repository's default branch. */
+const setupOnTopic = () => {
+  const store = createStore();
+  store.saveRepo({ ...repo, defaultBranch: 'refs/heads/topic' });
+  return store;
+};
 
 test('cached branch lifetimes separate pushes across seen, filtered and paginated boundaries', () => {
-  const store = setup();
+  const store = setupOnTopic();
   try {
     const ref = 'refs/heads/topic';
     const time = (minute: number) => new Date(Date.UTC(2026, 10, 17, 10, minute)).toISOString();
     const topic = (id: string, minute: number, extra: Partial<ActivityEvent> = {}) =>
-      event(id, { branch: 'topic', time: time(minute), ...extra });
+      event(id, { branch: 'topic', time: time(minute), data: { refUpdates: topicUpdate }, ...extra });
     store.insertEvents([
       topic('old-push', 0),
       topic('deletion', 1, { kind: 'branch-deleted', data: { name: ref, evidence: 'push' } }),
@@ -78,7 +96,7 @@ test('cached branch lifetimes separate pushes across seen, filtered and paginate
 });
 
 test('a merge cannot connect to a newer lifetime of its pull request source', () => {
-  const store = setup();
+  const store = setupOnTopic();
   try {
     const ref = 'refs/heads/topic';
     store.insertEvents([
@@ -88,7 +106,7 @@ test('a merge cannot connect to a newer lifetime of its pull request source', ()
         time: '2026-11-17T10:01:00Z',
         data: { name: ref, evidence: 'push' },
       }),
-      event('new-work', { branch: 'topic', time: '2026-11-17T10:02:00Z' }),
+      event('new-work', { branch: 'topic', time: '2026-11-17T10:02:00Z', data: { refUpdates: topicUpdate } }),
       event('old-merge', {
         kind: 'pr',
         branch: 'topic',
@@ -116,11 +134,11 @@ test('a merge cannot connect to a newer lifetime of its pull request source', ()
 test('both legacy merges and merges that auto-delete the source can join the source lane', () => {
   const ref = 'refs/heads/topic';
   for (const autoDeleted of [false, true]) {
-    const store = setup();
+    const store = setupOnTopic();
     try {
       store.insertEvents([
         event('creation', { kind: 'branch-created', branch: 'topic', data: { name: ref, evidence: 'push' } }),
-        event('work', { branch: 'topic', time: '2026-11-17T10:02:00Z' }),
+        event('work', { branch: 'topic', time: '2026-11-17T10:02:00Z', data: { refUpdates: topicUpdate } }),
         ...(autoDeleted
           ? [
               event('deletion', {
@@ -153,49 +171,31 @@ test('both legacy merges and merges that auto-delete the source can join the sou
   }
 });
 
-test('a dotted fork can reach its PR target when the PR is on an earlier activity page', () => {
-  const store = setup();
-  try {
-    store.insertEvents([
-      event('main-push'),
-      event('topic', { kind: 'branch-created', branch: 'topic', time: '2026-11-17T10:01:00Z' }),
-      event('open', {
-        kind: 'pr',
-        branch: 'topic',
-        time: '2026-11-17T10:02:00Z',
-        data: { pullRequestId: 7, status: 'active', sourceRefName: 'refs/heads/topic', targetRefName: 'refs/heads/main' },
-      }),
-    ]);
-    const first = store.queryActivity({ view: 'new', limit: 1 });
-    const second = store.queryActivity({ view: 'new', limit: 2, cursor: present(first.nextCursor) });
-    const { rows } = buildActivityTree([...first.items, ...second.items]);
-    const fork = present(present(rows[1]).forkFrom);
-    assert.equal(fork.evidence, 'pr');
-    assert.equal(fork.down, true);
-  } finally {
-    store.close();
-  }
-});
-
 test('same-second lifetime boundaries follow numeric push ID instead of insertion order', () => {
-  const store = setup();
+  const store = setupOnTopic();
   try {
     const ref = 'refs/heads/topic';
     const sameSecond = { branch: 'topic', time: '2026-11-17T10:01:00Z' };
     store.insertEvents([
+      // Highlights shows a branch deletion while a PR from the branch is open. Branch creations are never rows.
+      event('open', {
+        kind: 'pr',
+        branch: 'topic',
+        time: '2026-11-17T09:00:00Z',
+        data: { pullRequestId: 7, status: 'active', sourceRefName: ref, targetRefName: 'refs/heads/main' },
+      }),
       event('recreated', { ...sameSecond, kind: 'branch-created', data: { name: ref, evidence: 'push', pushId: 102 } }),
       event('deleted', { ...sameSecond, kind: 'branch-deleted', data: { name: ref, evidence: 'push', pushId: 101 } }),
       event('first-life', { ...sameSecond, kind: 'branch-created', data: { name: ref, evidence: 'push', pushId: 99 } }),
-      event('old-push', { ...sameSecond, data: { pushId: 100 } }),
-      event('new-push', { ...sameSecond, data: { pushId: 103 } }),
+      event('old-push', { ...sameSecond, data: { pushId: 100, refUpdates: topicUpdate } }),
+      event('new-push', { ...sameSecond, data: { pushId: 103, refUpdates: topicUpdate } }),
     ]);
     const { items } = store.queryActivity();
     const lifetime = Object.fromEntries(items.map(item => [item.id, item.branchLifetimes?.[ref]]));
     assert.deepEqual(lifetime, {
-      'first-life': 'first-life',
+      open: '',
       'old-push': 'first-life',
       deleted: 'first-life',
-      recreated: 'recreated',
       'new-push': 'recreated',
     });
   } finally {
@@ -237,7 +237,10 @@ test('server-side group pagination reaches history beyond 1000 records and keeps
   );
   store.insertEvents(
     Array.from({ length: 1200 }, (_, i) =>
-      build(`build-${i}`, `status-${i}`, { observedAt: new Date(Date.parse('2026-11-17T11:00:00Z') + i).toISOString() }),
+      // The run's last update failed, so Highlights shows its group with every update.
+      build(`build-${i}`, i === 1199 ? 'failed' : `status-${i}`, {
+        observedAt: new Date(Date.parse('2026-11-17T11:00:00Z') + i).toISOString(),
+      }),
     ),
   );
   const first = store.queryActivity({ limit: 50 });
@@ -264,44 +267,63 @@ test('server-side group pagination reaches history beyond 1000 records and keeps
   store.close();
 });
 
-test('new-view keyset cursor survives acknowledgement between pages without skipping unseen groups', () => {
+test('new-view keyset cursor pages unseen groups and an acknowledgement between pages asks for a reload', () => {
   const store = setup();
   store.insertEvents(Array.from({ length: 6 }, (_, i) => event(String(i), { observedAt: `2026-11-17T10:00:0${i}Z` })));
   const first = store.queryActivity({ view: 'new', limit: 2 });
-  store.acknowledge(first.items.flatMap(item => item.unseenIds));
   const second = store.queryActivity({ view: 'new', limit: 2, cursor: first.nextCursor ?? undefined });
   assert.deepEqual(
     second.items.map(item => item.id),
     ['3', '2'],
   );
   assert.throws(() => store.queryActivity({ view: 'all', cursor: first.nextCursor ?? undefined }), /cursor/);
+  // Highlights binds a New cursor to read state, so an acknowledgement between pages asks for a reload instead.
+  store.acknowledge(first.items.flatMap(item => item.unseenIds));
+  assert.throws(() => store.queryActivity({ view: 'new', limit: 2, cursor: first.nextCursor ?? undefined }), {
+    code: 'ACTIVITY_CHANGED',
+  });
   store.close();
 });
 
 test('raw filters apply before grouping and never acknowledge hidden group members', () => {
   const store = setup();
-  store.insertEvents([build('queued', 'Queued'), build('running', 'Running', { observedAt: '2026-11-17T10:01:00Z' })]);
+  store.insertEvents([
+    build('queued', 'Queued'),
+    build('running', 'Running', { observedAt: '2026-11-17T10:01:00Z' }),
+    // The run failed in the end, so Highlights shows its group.
+    build('failed', 'Failed', { observedAt: '2026-11-17T10:02:00Z', data: { buildId: 42, status: 'completed', result: 'failed' } }),
+  ]);
   const filtered = store.queryActivity({ view: 'new', activityFilter: 'build', search: 'Running' });
   assert.equal(filtered.total, 1);
   assert.deepEqual(present(filtered.items[0]).eventIds, ['running']);
   assert.deepEqual(store.queryActivity.unseenIds({ activityFilter: 'build', search: 'Running' }), ['running']);
-  assert.equal(store.getEventGroup('running').length, 2);
+  assert.equal(store.getEventGroup('running').length, 3);
   store.acknowledge(present(filtered.items[0]).unseenIds);
   assert.equal(present(store.getEvent('queued')).seen, false);
-  assert.equal(present(store.queryActivity({ view: 'new' }).items[0]).eventIds.length, 2);
+  assert.equal(present(store.queryActivity({ view: 'new' }).items[0]).eventIds.length, 3);
   assert.equal(store.queryActivity({ repoIds: [] }).total, 0);
   store.close();
 });
 
-test('kind-filtering a deletion supporting push keeps its matching raw record visible', () => {
+test('kind-filtering a deletion with its supporting push keeps only the matching raw record visible', () => {
   const store = setup();
   const ref = { name: 'refs/heads/hotfix/a', oldObjectId: 'a'.repeat(40), newObjectId: '0'.repeat(40) };
   store.insertEvents([
+    // Highlights shows the deletion of a branch while a PR from it is open.
+    event('open', {
+      kind: 'pr',
+      branch: 'hotfix/a',
+      time: '2026-11-17T09:00:00Z',
+      observedAt: '2026-11-17T09:00:00Z',
+      data: { pullRequestId: 4, status: 'active', sourceRefName: ref.name, targetRefName: 'refs/heads/main' },
+    }),
     event('push', { data: { pushId: 4, refUpdates: [ref], commits: [] } }),
     event('branch', { kind: 'branch-deleted', data: { pushId: 4, ...ref } }),
   ]);
-  assert.equal(store.queryActivity().total, 1);
-  assert.deepEqual(present(store.queryActivity({ activityFilter: 'push' }).items[0]).eventIds, ['push']);
+  const deletion = store.queryActivity({ activityFilter: 'branch-deleted' });
+  assert.equal(deletion.total, 1);
+  assert.deepEqual(present(deletion.items[0]).eventIds, ['branch']);
+  assert.deepEqual(present(store.queryActivity().items[0]).eventIds.sort(), ['branch', 'push']);
   assert.equal(store.getEventGroup('branch').length, 2);
   store.close();
 });
@@ -357,6 +379,7 @@ test('visible Running label filters only the matching build update and repositor
   store.insertEvents([
     build('queued', 'Build #42', { data: { buildId: 42, status: 'notStarted' } }),
     build('running', 'Build #42', { data: { buildId: 42, status: 'inProgress', reason: 'manual' }, observedAt: '2026-11-17T10:01:00Z' }),
+    build('failed', 'Build #42', { data: { buildId: 42, status: 'completed', result: 'failed' }, observedAt: '2026-11-17T10:02:00Z' }),
   ]);
   const filtered = store.queryActivity({ view: 'new', search: 'Running' });
   assert.equal(filtered.total, 1);
@@ -366,7 +389,7 @@ test('visible Running label filters only the matching build update and repositor
   assert.equal(present(store.getEvent('queued')).seen, false);
   const repoSearch = store.queryActivity({ search: 'customer billing' });
   assert.equal(repoSearch.total, 1);
-  assert.equal(present(repoSearch.items[0]).eventIds.length, 2);
+  assert.equal(present(repoSearch.items[0]).eventIds.length, 3);
   store.saveRepo({ ...repo, name: 'Renamed Service' });
   assert.equal(store.queryActivity({ search: 'customer billing' }).total, 0);
   assert.equal(store.queryActivity({ search: 'renamed service' }).total, 1);
@@ -378,7 +401,14 @@ test('v2 search indexes migrate to visible semantic labels without changing exis
     path = join(dir, 'v2.sqlite');
   let store = createStore(path);
   store.saveRepo(repo);
-  store.insertEvents([build('old-running', 'Build #42', { seen: true, data: { buildId: 42, status: 'inProgress' } })]);
+  store.insertEvents([
+    build('old-running', 'Build #42', { seen: true, data: { buildId: 42, status: 'inProgress' } }),
+    build('old-failed', 'Build #42', {
+      seen: true,
+      observedAt: '2026-11-17T10:01:00Z',
+      data: { buildId: 42, status: 'completed', result: 'failed' },
+    }),
+  ]);
   store.close();
   const db = new DatabaseSync(path);
   db.prepare('UPDATE activity_members SET search_text=?').run('old index without label');
@@ -403,7 +433,7 @@ test('activity pages follow source chronology across imported streams while buil
       time: '2026-11-11T12:00:00Z',
       observedAt: '2026-11-17T15:00:00Z',
       imported: true,
-      data: { buildId: 7, status: 'completed' },
+      data: { buildId: 7, status: 'completed', result: 'failed' },
     }),
     build('older-graph-update', 'Running', {
       time: '2026-11-12T12:00:00Z',
@@ -413,7 +443,7 @@ test('activity pages follow source chronology across imported streams while buil
     build('latest-observed-update', 'Completed', {
       time: '2026-11-12T11:00:00Z',
       observedAt: '2026-11-17T16:00:00Z',
-      data: { buildId: 8, status: 'completed' },
+      data: { buildId: 8, status: 'completed', result: 'failed' },
     }),
   ]);
   const first = store.queryActivity({ limit: 2 });
@@ -640,27 +670,27 @@ test('filter options come from the full scoped history and stay available when a
   try {
     store.saveRepo(stub<Repository>({ id: 'other', name: 'Other' }));
     store.insertEvents([
-      event('older-canceled', {
+      event('older-failed', {
         kind: 'build',
         time: '2026-11-15T10:00:00Z',
         imported: true,
-        data: { status: 'completed', result: 'canceled' },
+        data: { status: 'completed', result: 'failed' },
       }),
       event('merged', { kind: 'pr', data: { status: 'completed' } }),
       event('push-evidence'),
-      event('other-failed', { repoId: 'other', kind: 'build', data: { status: 'completed', result: 'failed' } }),
+      event('other-partial', { repoId: 'other', kind: 'build', data: { status: 'completed', result: 'partiallySucceeded' } }),
     ]);
     store.enrichEvent('push-evidence', { mergeEvidence: { prs: [{ pullRequestId: 5 }] } });
     const scope = { repoIds: [repo.id], limit: 1 };
     const all = store.queryActivity(scope);
-    assert.deepEqual(all.filterOptions, ['push', 'pr', 'build', 'status:canceled', 'status:merged', 'evidence:pr-linked']);
+    assert.deepEqual(all.filterOptions, ['push', 'pr', 'build', 'status:failed', 'status:merged', 'evidence:pr-linked']);
     assert.equal(store.queryActivity({ ...scope, cursor: all.nextCursor ?? undefined }).filterOptions, undefined);
-    const canceled = store.queryActivity({ ...scope, activityFilter: 'status:Canceled' });
-    assert.equal(present(canceled.items[0]).id, 'older-canceled');
-    assert.deepEqual(canceled.filterOptions, all.filterOptions);
+    const failed = store.queryActivity({ ...scope, activityFilter: 'status:Failed' });
+    assert.equal(present(failed.items[0]).id, 'older-failed');
+    assert.deepEqual(failed.filterOptions, all.filterOptions);
     assert.equal(present(store.queryActivity({ ...scope, activityFilter: 'evidence:Completed PR linked' }).items[0]).id, 'push-evidence');
     assert.equal(present(store.queryActivity({ ...scope, search: 'Completed PR linked' }).items[0]).id, 'push-evidence');
-    assert.equal(store.queryActivity({ ...scope, view: 'new' }).filterOptions?.includes('status:canceled'), false);
+    assert.equal(store.queryActivity({ ...scope, view: 'new' }).filterOptions?.includes('status:failed'), false);
     assert.deepEqual(store.queryActivity({ ...scope, search: 'merged' }).filterOptions, ['pr', 'status:merged']);
   } finally {
     store.close();
@@ -670,34 +700,35 @@ test('filter options come from the full scoped history and stay available when a
 test('New activity offers the displayed run status even when only an earlier update is unseen', () => {
   const store = setup();
   try {
+    // Highlights shows a run by its failing last update, so the unseen update is the earlier pass.
     store.insertEvents([
-      build('a-failed', 'Orders CI', { data: { buildId: 42, status: 'completed', result: 'failed' } }),
-      build('a-succeeded', 'Orders CI', {
+      build('a-succeeded', 'Orders CI', { data: { buildId: 42, status: 'completed', result: 'succeeded' } }),
+      build('a-failed', 'Orders CI', {
         seen: true,
         observedAt: '2026-11-17T10:02:00Z',
-        data: { buildId: 42, status: 'completed', result: 'succeeded' },
+        data: { buildId: 42, status: 'completed', result: 'failed' },
       }),
-      build('b-failed', 'Other CI', { data: { buildId: 43, status: 'completed', result: 'failed' } }),
+      build('b-partial', 'Other CI', { data: { buildId: 43, status: 'completed', result: 'partiallySucceeded' } }),
     ]);
     const base: ActivityRequest = { view: 'new', repoIds: [repo.id], limit: 1 };
     const page = store.queryActivity(base);
-    assert.deepEqual(page.filterOptions, ['build', 'status:failed', 'status:succeeded']);
+    assert.deepEqual(page.filterOptions, ['build', 'status:failed', 'status:partially-succeeded']);
     assert.deepEqual(page.newBuildCounts, { running: 0, queued: 0, failed: 1 });
-    assert.equal(present(page.items[0]).id, 'a-succeeded');
-    assert.equal(present(store.queryActivity({ ...base, cursor: page.nextCursor ?? undefined }).items[0]).id, 'b-failed');
-    const failed = store.queryActivity({ ...base, activityFilter: 'status:failed' });
+    assert.equal(present(page.items[0]).id, 'a-failed');
+    assert.equal(present(store.queryActivity({ ...base, cursor: page.nextCursor ?? undefined }).items[0]).id, 'b-partial');
+    const partial = store.queryActivity({ ...base, activityFilter: 'status:partially-succeeded' });
     assert.deepEqual(
-      failed.items.map(item => item.id),
-      ['b-failed'],
+      partial.items.map(item => item.id),
+      ['b-partial'],
     );
+    const failed = store.queryActivity({ ...base, activityFilter: 'status:failed' });
     assert.deepEqual(failed.newBuildCounts, page.newBuildCounts);
-    const succeeded = store.queryActivity({ ...base, activityFilter: 'status:succeeded' });
-    assert.equal(present(succeeded.items[0]).id, 'a-succeeded');
-    assert.deepEqual(present(succeeded.items[0]).unseenIds, ['a-failed']);
-    assert.deepEqual(store.queryActivity.unseenIds({ ...base, activityFilter: 'status:succeeded' }), ['a-failed']);
-    store.acknowledge(present(succeeded.items[0]).unseenIds);
-    assert.equal(store.queryActivity({ ...base, activityFilter: 'status:succeeded' }).total, 0);
-    assert.equal(present(store.getEvent('b-failed')).seen, false);
+    assert.equal(present(failed.items[0]).id, 'a-failed');
+    assert.deepEqual(present(failed.items[0]).unseenIds, ['a-succeeded']);
+    assert.deepEqual(store.queryActivity.unseenIds({ ...base, activityFilter: 'status:failed' }), ['a-succeeded']);
+    store.acknowledge(present(failed.items[0]).unseenIds);
+    assert.equal(store.queryActivity({ ...base, activityFilter: 'status:failed' }).total, 0);
+    assert.equal(present(store.getEvent('b-partial')).seen, false);
   } finally {
     store.close();
   }
@@ -919,6 +950,11 @@ test('migration 13 rebuilds search_text from named fields and preserves enrichme
         definition: nightly,
       },
     }),
+    build('b-2', 'Build #42', {
+      seen: true,
+      observedAt: '2026-11-17T10:01:00Z',
+      data: { buildId: 42, status: 'completed', result: 'failed', definition: nightly },
+    }),
     event('p-1', {
       imported: true,
       seen: true,
@@ -955,7 +991,7 @@ test('People filters recorded identities before grouping and binds the cursor to
   try {
     store.insertEvents([
       build('alice-build', 'queued', { actor: 'Alice Morgan' }),
-      build('chris-build', 'completed', { actor: 'Chris' }),
+      build('chris-build', 'completed', { actor: 'Chris', data: { buildId: 42, status: 'completed', result: 'failed' } }),
       event('bob', { actor: 'Bob Smith' }),
       event('branch-only', { branch: 'feature/Alice' }),
       event('assigned', { kind: 'pr', data: { reviewers: [stub<Reviewer>({ name: 'Alice Morgan' })] } }),
@@ -1132,7 +1168,7 @@ test('a CI run on a pull request ref carries the refs of the stored pull request
       data: { pullRequestId: 7, status: 'active', targetRefName: 'refs/heads/main', ...data },
     });
   const run = (id: string, branch: string, time: string) =>
-    event(id, { kind: 'build', branch, time, data: { buildId: id, status: 'completed' } });
+    event(id, { kind: 'build', branch, time, data: { buildId: id, status: 'completed', result: 'failed' } });
   store.insertEvents([
     pr('pr-old', '2026-11-10T10:00:00Z', { sourceRefName: 'refs/heads/feature/old-name' }),
     pr('pr-new', '2026-11-11T10:00:00Z', { sourceRefName: 'refs/heads/feature/a', fork: { repository: 'Fork', project: 'Other' } }),

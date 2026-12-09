@@ -21,7 +21,8 @@ test('paged history and deep links reach old unseen activity beyond latest 1000'
       time: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
       seen: i !== 0,
       imported: false,
-      data: {},
+      // Each push moves the default branch, so each one is a Highlights row.
+      data: { refUpdates: [{ name: 'refs/heads/main', oldObjectId: 'a'.repeat(40), newObjectId: 'b'.repeat(40) }] },
     })),
   );
   const app = testApp({ store });

@@ -945,6 +945,8 @@ test('a plain search of two or more words finds authors by word starts, the same
       actor,
       time: '2026-11-17T10:00:00Z',
       observedAt: '2026-11-17T10:00:00Z',
+      // A push to the default branch, so Activity shows it.
+      data: { refUpdates: [{ name: 'refs/heads/main', oldObjectId: 'a'.repeat(40), newObjectId: 'b'.repeat(40) }] },
     })),
   );
   const activity = (text: string) =>

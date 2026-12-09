@@ -218,7 +218,7 @@ test('a queue paused by Azure throttling shows in diagnostics and makes the othe
 });
 
 test('acknowledges exact shown IDs; a concurrently incoming demo branch stays unseen', async t => {
-  const { mutate, url } = await fixture(t);
+  const { mutate, url, store } = await fixture(t);
   const events = async () => {
     const page: ActivityResponse = await (await fetch(url + '/api/activity')).json();
     return page.items.flatMap(item => item.events);
@@ -228,7 +228,8 @@ test('acknowledges exact shown IDs; a concurrently incoming demo branch stays un
   assert.equal((await mutate('/api/ack', { ids: shown })).status, 200);
   const after = await events();
   assert.ok(after.filter(event => shown.includes(event.id)).every(event => event.seen));
-  assert.equal(present(after.find(event => event.id === incoming.id)).seen, false);
+  // A new branch is never a Highlights row, so the incoming event is read from the store.
+  assert.equal(present(store.getEvent(incoming.id)).seen, false);
   assert.ok(after.some(event => event.repoId === 'demo-orders' && !event.seen));
   assert.equal((await mutate('/api/ack', { ids: shown, seen: false })).status, 200);
   const undo = await events();
@@ -667,7 +668,8 @@ test('the unread lookup honours a page snapshot and rejects an invalid one', asy
   const before = (await (await fetch(`${url}/api/activity/unseen`)).json()).ids;
   assert.ok(before.length > 0);
   const repoId = present(store.listRepos()[0]).id;
-  store.insertEvents([{ id: 'after-snapshot', repoId, kind: 'push', title: 'Later', time: '2020-01-01T00:00:00Z' }]);
+  const refUpdates = [{ name: 'refs/heads/main', oldObjectId: 'a'.repeat(40), newObjectId: 'b'.repeat(40) }];
+  store.insertEvents([{ id: 'after-snapshot', repoId, kind: 'push', title: 'Later', time: '2020-01-01T00:00:00Z', data: { refUpdates } }]);
   const bounded = (await (await fetch(`${url}/api/activity/unseen?through=${page.asOf}`)).json()).ids;
   assert.deepEqual(new Set(bounded), new Set(before));
   assert.ok((await (await fetch(`${url}/api/activity/unseen`)).json()).ids.includes('after-snapshot'));
