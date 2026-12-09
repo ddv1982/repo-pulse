@@ -9,10 +9,20 @@ import { createSync } from '../../server/sync.ts';
 import type { AzureProvider, RepositoryInput, ResolvedRepository } from '../../server/azure-client.ts';
 import type { ConnectionStatus, Repository } from '../../src/contract.ts';
 import { stub } from '../../test/fixtures/typed.ts';
-import type { ActivityEvent } from '../../src/activity.ts';
+import type { ActivityEvent, EventData } from '../../src/activity.ts';
 import { invalid } from '../../server/errors.ts';
+import { createHash } from 'node:crypto';
 
 export const fetch = fetchWithKey;
+
+/**
+ * Event data for a push that moved main to a commit of its own, derived from `seed`. Activity lists such a push as a
+ * default branch push; a push to any other branch is not listed.
+ */
+export function mainPush(seed: string, data: EventData = {}): EventData {
+  const tip = createHash('sha1').update(seed).digest('hex');
+  return { ...data, refUpdates: [{ name: 'refs/heads/main', oldObjectId: '1'.repeat(40), newObjectId: tip }] };
+}
 
 export async function selectActivityType(page: Page, label: string) {
   await page.getByRole('button', { name: /^Activity type:/ }).click();
@@ -140,14 +150,15 @@ export async function groupedFixture(t: TestContext) {
     imported: false,
     data: { buildId: 700, sourceVersion: 'abcdef0123456789', definition: { name: 'Orders CI' }, reason: 'manual' },
   } satisfies Partial<ActivityEvent>;
-  const event = (id: string, status: string, offset: number): ActivityEvent => ({
+  const event = (id: string, status: string, offset: number, result?: string): ActivityEvent => ({
     ...record,
     id,
     time: new Date(now + offset).toISOString(),
     observedAt: new Date(now + offset).toISOString(),
-    data: { ...record.data, status },
+    data: { ...record.data, status, ...(result ? { result } : {}) },
   });
-  app.runtime.store.insertEvents([event('build-queued', 'notStarted', -120000), event('build-running', 'inProgress', -60000)]);
+  // Highlights lists a run of its own only while it fails, so the grouped run ends failed.
+  app.runtime.store.insertEvents([event('build-queued', 'notStarted', -120000), event('build-failed', 'completed', -60000, 'failed')]);
   for (const stream of ['pushes', 'refs', 'prs', 'closedPrs', 'builds', 'activeBuilds'] as const)
     app.runtime.store.saveStream({
       repoId: 'demo-orders',
@@ -170,9 +181,9 @@ export async function groupedFixture(t: TestContext) {
 export const MULTI_DAY_NOW = new Date(2026, 10, 28, 15, 0);
 
 /**
- * One repository with rows on three local days and lanes that cross each day boundary, including a merge and a fork
- * whose other lane runs on above them, plus imported rows on two older days. The browser clock is fixed at
- * MULTI_DAY_NOW so the day labels do not depend on when the test runs.
+ * One repository with rows on three local days and lanes that cross each day boundary: pushes to main, a PR that is
+ * ready, merged the same day, and a PR whose milestones span all three days, plus imported rows on two older days. The
+ * browser clock is fixed at MULTI_DAY_NOW so the day labels do not depend on when the test runs.
  */
 export async function multiDayFixture(t: TestContext, options: { colorScheme?: 'light' | 'dark' } = {}) {
   const app = await setup(t);
@@ -194,38 +205,39 @@ export async function multiDayFixture(t: TestContext, options: { colorScheme?: '
     data: { refUpdates: [{ name: `refs/heads/${branch}`, oldObjectId: sha('1'), newObjectId: sha(to) }] },
     ...extra,
   });
-  const pr = (id: string, number: number, source: string, status: string, time: string): ActivityEvent => ({
+  // Each snapshot is observed when it happened, so a PR's milestones follow each other in time.
+  const pr = (
+    id: string,
+    number: number,
+    source: string,
+    status: string,
+    time: string,
+    data: ActivityEvent['data'] = {},
+  ): ActivityEvent => ({
     ...base,
     id,
     kind: 'pr',
     branch: `refs/heads/${source}`,
     title: `PR ${number} · Update ${source}`,
     time,
+    observedAt: time,
     data: {
       pullRequestId: number,
       status,
       sourceRefName: `refs/heads/${source}`,
       targetRefName: 'refs/heads/main',
       ...(status === 'completed' ? { mergeCommit: sha('f') } : {}),
+      ...data,
     },
   });
   app.runtime.store.insertEvents([
     push('today-main', 'main', at(28, 14, 30), 'a'),
-    push('today-a', 'feature/a', at(28, 13), 'b'),
-    push('today-b', 'feature/b', at(28, 12), 'c'),
+    pr('today-b', 8, 'feature/b', 'active', at(28, 12), { sourceCommit: sha('c') }),
     pr('yesterday-merge', 7, 'feature/a', 'completed', at(27, 16)),
-    pr('yesterday-pr', 8, 'feature/b', 'active', at(27, 10, 30)),
-    push('yesterday-a', 'feature/a', at(27, 9), 'd'),
+    pr('yesterday-pr', 8, 'feature/b', 'active', at(27, 10, 30), { sourceCommit: sha('9'), voteChanges: [{ name: 'Bo', vote: -5 }] }),
+    pr('yesterday-a', 7, 'feature/a', 'active', at(27, 9)),
     push('older-main', 'main', at(26, 18), 'e'),
-    {
-      ...base,
-      id: 'older-branch',
-      kind: 'branch-created',
-      branch: 'feature/b',
-      title: 'New branch · feature/b',
-      time: at(26, 10),
-      data: { name: 'refs/heads/feature/b', oldObjectId: sha('0'), newObjectId: sha('9'), evidence: 'push' },
-    },
+    pr('older-branch', 8, 'feature/b', 'active', at(26, 10), { sourceCommit: sha('9') }),
     push('older-main-2', 'main', at(26, 8), '8'),
     push('imported-1', 'main', at(25, 11), '7', { imported: true }),
     push('imported-2', 'main', at(24, 11), '6', { imported: true }),
@@ -239,11 +251,11 @@ export async function multiDayFixture(t: TestContext, options: { colorScheme?: '
 /**
  * Rows that use the rare pieces of the Activity layout, across two repositories, for layout tests and screenshots: a
  * merged PR with a failing pipeline next to a passing one, an open PR whose failed validation is being retried, an open
- * PR with a partially succeeded validation on an older revision and a mixed vote, an unread merged PR from a fork with
- * its linked push, a push with commits to load and failing branch CI after a listed new branch, a CI run with three
- * updates, a CI run on a pull request ref, a push that rewrote history, a merged PR with a long branch in the second
- * repository, and an imported row. The browser clock is fixed at MULTI_DAY_NOW. Only the PR milestones show as
- * rows, and the older validation counts as stale.
+ * PR with a partially succeeded validation on an older revision and a mixed vote, an unread merged PR from a fork whose
+ * merge push is not listed, a push to main with commits to load and a failing run on main, a new tag, a scheduled run
+ * on main with three updates, a failing CI run on a pull request ref, a push that rewrote main, a merged PR with a
+ * long branch in the second repository, and an imported row. The browser clock is fixed at MULTI_DAY_NOW. The older
+ * validation counts as stale.
  */
 export async function awkwardFixture(t: TestContext, { colorScheme }: { colorScheme?: 'light' | 'dark' } = {}) {
   // CI browsers run in en-US, whose 12-hour times are wider; the fixture uses it everywhere so layouts match.
@@ -396,13 +408,13 @@ export async function awkwardFixture(t: TestContext, { colorScheme }: { colorSch
       ...base,
       id: 'incremental-push',
       kind: 'push',
-      branch: 'feature/DAT-1004-incremental-key',
-      title: 'A. Author pushed to feature/DAT-1004-incremental-key',
+      branch: 'main',
+      title: 'A. Author pushed to main',
       time: at(11, 20),
       url: url('commit/e5'),
       data: {
         pushId: 9200,
-        refUpdates: [{ name: 'refs/heads/feature/DAT-1004-incremental-key', oldObjectId: sha('e4'), newObjectId: pushTip }],
+        refUpdates: [{ name: main, oldObjectId: sha('e4'), newObjectId: pushTip }],
         commits: [{ commitId: pushTip, comment: 'Fix incremental key on fact_milk_yield' }],
       },
     },
@@ -410,24 +422,18 @@ export async function awkwardFixture(t: TestContext, { colorScheme }: { colorSch
       buildId: 401,
       result: 'failed',
       reason: 'individualCI',
-      sourceBranch: 'refs/heads/feature/DAT-1004-incremental-key',
+      sourceBranch: main,
       sourceVersion: pushTip,
       definition: { id: 79, name: 'orders-dbt CI' },
     }),
     {
       ...base,
-      id: 'incremental-branch',
-      kind: 'branch-created',
-      branch: 'feature/DAT-1004-incremental-key',
-      title: 'New branch · feature/DAT-1004-incremental-key',
+      id: 'release-tag',
+      kind: 'tag',
+      branch: 'v2026.11.1',
+      title: 'New tag · v2026.11.1',
       time: at(10, 0),
-      data: {
-        name: 'refs/heads/feature/DAT-1004-incremental-key',
-        oldObjectId: sha('0'),
-        newObjectId: sha('e4'),
-        evidence: 'refs',
-        forkOrigin: { status: 'found', base: sha('e4'), on: [main], via: 'tip' },
-      },
+      data: { change: 'created', evidence: 'push', name: 'refs/tags/v2026.11.1', newObjectId: sha('b7') },
     },
     ...(['notStarted', 'inProgress', 'completed'] as const).map((status, index) =>
       build(
@@ -439,7 +445,7 @@ export async function awkwardFixture(t: TestContext, { colorScheme }: { colorSch
           status,
           ...(status === 'completed' ? { result: 'failed' } : {}),
           reason: 'schedule',
-          sourceBranch: 'refs/heads/release/2026.11',
+          sourceBranch: main,
           sourceVersion: sha('f6'),
           definition: { id: 80, name: 'nightly-snapshot' },
         },
@@ -448,7 +454,7 @@ export async function awkwardFixture(t: TestContext, { colorScheme }: { colorSch
     ),
     build('pr-ref-ci', at(8, 40), 'orders-dbt PR validation', {
       buildId: 601,
-      result: 'succeeded',
+      result: 'failed',
       reason: 'pullRequest',
       sourceBranch: 'refs/pull/21950/merge',
       sourceVersion: sha('a7'),
@@ -459,13 +465,13 @@ export async function awkwardFixture(t: TestContext, { colorScheme }: { colorSch
       ...base,
       id: 'rewrite-push',
       kind: 'push',
-      branch: 'release/2026.11',
-      title: 'A. Author pushed to release/2026.11',
+      branch: 'main',
+      title: 'A. Author pushed to main',
       time: at(8, 15),
       data: {
         pushId: 9300,
-        refUpdates: [{ name: 'refs/heads/release/2026.11', oldObjectId: sha('f5'), newObjectId: sha('f6') }],
-        mergeEvidence: { rewrite: [{ ref: 'refs/heads/release/2026.11', status: 'rewrite', dropped: 2 }] },
+        refUpdates: [{ name: main, oldObjectId: sha('f5'), newObjectId: sha('f6') }],
+        mergeEvidence: { rewrite: [{ ref: main, status: 'rewrite', dropped: 2 }] },
       },
     },
     {

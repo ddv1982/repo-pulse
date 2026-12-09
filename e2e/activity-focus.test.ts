@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { refreshNow, startTestApp } from './fixtures/app.ts';
 import { expect } from '@playwright/test';
 import { present } from '../test/fixtures/typed.ts';
-import { fetch, setup, renderInBackground, setupPicker } from './fixtures/ui-app.ts';
+import { mainPush, setup, renderInBackground, setupPicker } from './fixtures/ui-app.ts';
 import type { ActivityEvent } from '../src/activity.ts';
 
 type Runtime = Awaited<ReturnType<typeof startTestApp>>['runtime'];
@@ -11,34 +11,41 @@ type Runtime = Awaited<ReturnType<typeof startTestApp>>['runtime'];
 /** An element a test tags in the page, to tell afterwards whether a render kept the same node. */
 type Marked = HTMLElement & { marker?: string };
 
+/**
+ * Activity that arrives while the page is open: an unread push that merged a hotfix into main, which Activity lists.
+ * The demo's simulated incoming event is a new branch, which Activity does not list.
+ */
+function insertIncoming(runtime: Runtime) {
+  const number = runtime.store.listEvents().length + 1;
+  const time = new Date().toISOString();
+  const event: ActivityEvent = {
+    id: `incoming-${number}`,
+    repoId: 'demo-orders',
+    kind: 'push',
+    title: `Merged hotfix/incoming-${number} into main`,
+    branch: 'main',
+    actor: 'Demo developer',
+    time,
+    observedAt: time,
+    data: mainPush(`incoming-${number}`, { pushId: 50_000 + number }),
+  };
+  runtime.store.insertEvents([event]);
+  return event;
+}
+
 test('focused search keeps its value and selection while incoming matching activity renders', async t => {
   const { page, runtime } = await setup(t);
   const search = page.getByRole('searchbox', { name: 'Search activity' });
   await search.fill('hotfix/');
   await search.evaluate((input: HTMLInputElement) => input.setSelectionRange(2, 5));
   await expect(search).toBeFocused();
-  const incoming = await (
-    await fetch(runtime.url + '/api/demo/event', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: '{}',
-    })
-  ).json();
+  const incoming = insertIncoming(runtime);
   await refreshNow(page);
   await expect(page.locator(`li[data-event-id="${incoming.id}"]`)).toBeVisible();
   await expect(search).toBeFocused();
   await expect(search).toHaveValue('hotfix/');
   assert.deepEqual(await search.evaluate((input: HTMLInputElement) => [input.selectionStart, input.selectionEnd]), [2, 5]);
 });
-
-async function postDemoEvent(runtime: Runtime) {
-  const response = await fetch(runtime.url + '/api/demo/event', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: '{}',
-  });
-  return response.json();
-}
 
 for (const [name, selector] of [
   ['title', '.feed-title'],
@@ -49,7 +56,7 @@ for (const [name, selector] of [
     const row = page.locator('li[data-event-id]').nth(1);
     const id = await row.getAttribute('data-event-id');
     await row.locator(selector).focus();
-    const incoming = await postDemoEvent(runtime);
+    const incoming = insertIncoming(runtime);
     await refreshNow(page);
     await expect(page.locator(`li[data-event-id="${incoming.id}"]`)).toBeVisible();
     await expect(page.locator(`li[data-event-id="${id}"] ${selector}`)).toBeFocused();
@@ -66,7 +73,7 @@ test('incoming activity updates the feed in place: the search box and an existin
     Object.assign(search, { marker: 'search' });
     Object.assign(row, { marker: 'row' });
   }, id);
-  const incoming = await postDemoEvent(runtime);
+  const incoming = insertIncoming(runtime);
   await refreshNow(page);
   await expect(page.locator(`li[data-event-id="${incoming.id}"]`)).toBeVisible();
   assert.deepEqual(
@@ -83,7 +90,7 @@ test('a header control keeps keyboard focus while incoming activity renders the 
   const refresh = page.locator('#header-refresh-desktop');
   await refresh.focus();
   await refresh.evaluate((element: Marked) => (element.marker = 'header'));
-  const incoming = await postDemoEvent(runtime);
+  const incoming = insertIncoming(runtime);
   await refreshNow(page);
   await expect(page.locator(`li[data-event-id="${incoming.id}"]`)).toBeVisible();
   await expect(refresh).toBeFocused();
@@ -97,7 +104,7 @@ test('incoming activity renders while the Activity type menu is open, and the me
   const panel = page.getByRole('listbox', { name: 'Activity type' });
   const all = panel.getByRole('option', { name: 'All types', exact: true });
   await expect(all).toBeFocused();
-  const incoming = await postDemoEvent(runtime);
+  const incoming = insertIncoming(runtime);
   await refreshNow(page);
   await expect(page.locator(`li[data-event-id="${incoming.id}"]`)).toBeVisible();
   await expect(panel).toBeVisible();
@@ -116,7 +123,7 @@ test('incoming activity renders while the repository scope panel is open, and th
   await expect(panel).toBeVisible();
   const orders = page.locator('[data-scope-repo="demo-orders"]');
   await orders.focus();
-  const incoming = await postDemoEvent(runtime);
+  const incoming = insertIncoming(runtime);
   await refreshNow(page);
   await expect(page.locator(`li[data-event-id="${incoming.id}"]`)).toBeVisible();
   await expect(panel).toBeVisible();
@@ -145,7 +152,7 @@ test('a focused saved-filter option keeps focus while incoming activity renders'
   await page.keyboard.press('End');
   const second = page.getByRole('option', { name: /Second preset/ });
   await expect(second).toBeFocused();
-  const incoming = await postDemoEvent(runtime);
+  const incoming = insertIncoming(runtime);
   await refreshNow(page);
   await expect(page.locator(`li[data-event-id="${incoming.id}"]`)).toBeVisible();
   await expect(second).toBeFocused();
@@ -188,26 +195,27 @@ test('a focused saved-filter option stays on its preset when another preset is d
 
 test('a focused CI row keeps focus when a status update changes which event represents it', async t => {
   const { page, runtime } = await setup(t);
-  const build = (id: string, status: string, minutesAgo: number): ActivityEvent => ({
+  // Activity lists a run of its own while it fails, so each update is a failing result.
+  const build = (id: string, result: string, minutesAgo: number): ActivityEvent => ({
     id,
     repoId: 'demo-orders',
     kind: 'build',
     title: 'Orders CI',
     branch: 'main',
     time: new Date(Date.now() - minutesAgo * 60000).toISOString(),
-    data: { buildId: 9100, status },
+    data: { buildId: 9100, status: 'completed', result },
   });
-  runtime.store.insertEvents([build('ci-queued', 'notStarted', 1)]);
+  runtime.store.insertEvents([build('ci-failed', 'failed', 1)]);
   await renderInBackground(page);
-  const row = page.locator('li[data-event-id="ci-queued"]');
+  const row = page.locator('li[data-event-id="ci-failed"]');
   const group = await row.getAttribute('data-group-key');
   await row.locator('.feed-title').focus();
-  runtime.store.insertEvents([build('ci-running', 'inProgress', 0)]);
+  runtime.store.insertEvents([build('ci-partial', 'partiallySucceeded', 0)]);
   await renderInBackground(page);
-  await expect(page.locator('li[data-event-id="ci-running"]')).toHaveCount(1);
+  await expect(page.locator('li[data-event-id="ci-partial"]')).toHaveCount(1);
   assert.equal(await page.evaluate(() => document.activeElement?.closest('li')?.dataset.groupKey), group);
-  await page.locator('li[data-event-id="ci-running"] .seen-toggle').focus();
-  runtime.store.insertEvents([build('ci-done', 'completed', -1)]);
+  await page.locator('li[data-event-id="ci-partial"] .seen-toggle').focus();
+  runtime.store.insertEvents([build('ci-done', 'failed', -1)]);
   await renderInBackground(page);
   await expect(page.locator('li[data-event-id="ci-done"]')).toHaveCount(1);
   assert.deepEqual(
@@ -218,8 +226,9 @@ test('a focused CI row keeps focus when a status update changes which event repr
 
 test('a focused Activity type option keeps its type when a new type appears ahead of it', async t => {
   const { page, runtime } = await setup(t);
+  runtime.store.acknowledge(['demo-push-3'], false);
   await page.goto(`${runtime.url}/#activity/unread`);
-  await expect(page.locator('li[data-event-id="demo-push-1"]')).toBeVisible();
+  await expect(page.locator('li[data-event-id="demo-push-3"]')).toBeVisible();
   await page.getByRole('button', { name: /^Activity type:/ }).press('ArrowDown');
   const panel = page.getByRole('listbox', { name: 'Activity type' });
   const push = panel.getByRole('option', { name: 'Push', exact: true });
@@ -262,11 +271,11 @@ test('a focused imported row keeps focus when a newer imported row renders above
       repoId: 'demo-orders',
       kind: 'push',
       title: 'Newer import',
-      branch: 'feature/newer-import',
+      branch: 'main',
       time: new Date().toISOString(),
       imported: true,
       seen: true,
-      data: { pushId: 77001 },
+      data: mainPush('imported-newer', { pushId: 77001 }),
     },
   ]);
   await renderInBackground(page);
@@ -317,7 +326,7 @@ test('disclosures keep the state the reader gave them while incoming activity re
   await expect(activity).toHaveAttribute('open', '');
   await activity.locator(':scope > summary').click();
   await expect(activity).not.toHaveAttribute('open');
-  const incoming = await postDemoEvent(runtime);
+  const incoming = insertIncoming(runtime);
   await renderInBackground(page);
   await expect(page.locator(`li[data-event-id="${incoming.id}"]`)).toBeAttached();
   await expect(activity).not.toHaveAttribute('open');
@@ -329,7 +338,7 @@ test('disclosures keep the state the reader gave them while incoming activity re
   const details = page.locator('details.repo-details').first();
   await details.locator('summary').click();
   await expect(details).toHaveAttribute('open', '');
-  await postDemoEvent(runtime);
+  insertIncoming(runtime);
   await renderInBackground(page);
   await expect(details).toHaveAttribute('open', '');
 });
@@ -339,7 +348,7 @@ test('a backward selection in the focused search box survives incoming activity'
   const search = page.getByRole('searchbox', { name: 'Search activity' });
   await search.fill('hotfix/');
   await search.evaluate((input: HTMLInputElement) => input.setSelectionRange(2, 5, 'backward'));
-  const incoming = await postDemoEvent(runtime);
+  const incoming = insertIncoming(runtime);
   await refreshNow(page);
   await expect(page.locator(`li[data-event-id="${incoming.id}"]`)).toBeVisible();
   await expect(search).toBeFocused();
@@ -363,7 +372,7 @@ test('text selected inside a row stays selected while incoming activity renders'
     return selection.toString();
   });
   assert.ok(selected.length > 0);
-  const incoming = await postDemoEvent(runtime);
+  const incoming = insertIncoming(runtime);
   await refreshNow(page);
   await expect(page.locator(`li[data-event-id="${incoming.id}"]`)).toBeVisible();
   assert.equal(await page.evaluate(() => getSelection()?.toString()), selected);
