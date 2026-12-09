@@ -74,6 +74,10 @@ test('Activity shows a sign-in failure on return and retries the blocked live st
   let signedIn = false;
   const reads: string[] = [];
   const provider = stub<AzureProvider>({
+    // Settings asks for the connection while the page loads; the sign-in failure is the streams' to report.
+    async checkConnection() {
+      return { available: true, message: 'Test provider.' };
+    },
     async read(_repo, stream) {
       reads.push(stream);
       if (!signedIn) throw Object.assign(new Error(error.message), { code: error.code });
@@ -323,6 +327,9 @@ test('first sync shows imported activity while other checks continue and preserv
   store.saveRepo(repo);
   const now = Date.now();
   const provider = stub<AzureProvider>({
+    async checkConnection() {
+      return { available: true, message: 'Test provider.' };
+    },
     async read(_repo, stream) {
       return {
         items:
