@@ -7,9 +7,12 @@ The [usage period](BACKLOG.md#usage-period) from the [improvement plan](archive/
 | Date       | Size    | Events | Note                                       |
 | ---------- | ------- | ------ | ------------------------------------------ |
 | 2026-11-21 | 10.1 MB | 1,982  | Last write before the improvement plan     |
-| 2026-11-30 |         |        | After one week                             |
-| 2026-12-07 |         |        | After two weeks                            |
+| 2026-11-30 | n/a     | 2,003  | After one week (reconstructed)             |
+| 2026-12-07 | n/a     | 2,806  | After two weeks (reconstructed)            |
 | 2026-12-09 | 10.2 MB | 3,006  | Retention decision recorded in PLAN.md     |
+
+The 2026-11-30 and 2026-12-07 rows were filled in on 2026-12-09 from the events still in the database, counted by the
+time each was recorded. A past file size cannot be recovered, so Size is left out for them.
 
 ## Friction
 

@@ -267,7 +267,7 @@ test('server-side group pagination reaches history beyond 1000 records and keeps
   store.close();
 });
 
-test('new-view keyset cursor pages unseen groups and an acknowledgement between pages asks for a reload', () => {
+test('new-view keyset cursor pages unseen groups and keeps paging after rows are marked seen', () => {
   const store = setup();
   store.insertEvents(Array.from({ length: 6 }, (_, i) => event(String(i), { observedAt: `2026-11-17T10:00:0${i}Z` })));
   const first = store.queryActivity({ view: 'new', limit: 2 });
@@ -277,11 +277,14 @@ test('new-view keyset cursor pages unseen groups and an acknowledgement between 
     ['3', '2'],
   );
   assert.throws(() => store.queryActivity({ view: 'all', cursor: first.nextCursor ?? undefined }), /cursor/);
-  // Highlights binds a New cursor to read state, so an acknowledgement between pages asks for a reload instead.
-  store.acknowledge(first.items.flatMap(item => item.unseenIds));
-  assert.throws(() => store.queryActivity({ view: 'new', limit: 2, cursor: first.nextCursor ?? undefined }), {
-    code: 'ACTIVITY_CHANGED',
-  });
+  // A group's place in the order does not depend on read state, so marking rows seen keeps the cursor valid. A row
+  // marked seen before its page loads drops out, as Unread only asks.
+  store.acknowledge([...first.items, ...second.items.slice(0, 1)].flatMap(item => item.unseenIds));
+  const next = store.queryActivity({ view: 'new', limit: 2, cursor: first.nextCursor ?? undefined });
+  assert.deepEqual(
+    next.items.map(item => item.id),
+    ['2', '1'],
+  );
   store.close();
 });
 

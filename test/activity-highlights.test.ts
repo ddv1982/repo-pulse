@@ -899,9 +899,6 @@ test('an unrecorded branch run stays unverified without an earlier start than a 
       'no start time',
       [run('2', 3, 1, 'failed', 'c2', { ...branchCi, buildStartedAt: undefined }), run('3', 4, 1, 'succeeded', 'c3', branchCi)],
     ],
-    // Validation runs test the merge preview, which also moves with the target branch, so they keep today's rule.
-    ['validation run', [run('2', 3, 1, 'failed', 'p2'), run('3', 4, 1, 'succeeded', 'p3')]],
-    ['validation run without a SHA', [run('2', 3, 1, 'failed', ''), run('3', 4, 1, 'succeeded', 'p3')]],
     // A manual or scheduled run can retest the head after a newer push, so only CI triggers date the head.
     [
       'manual head run',
@@ -934,4 +931,80 @@ test('a manual run of the head commit does not move when the head was first buil
     pr('pushed', 5, { sourceCommit: 'c3' }),
   ]);
   assert.equal(ciOf(store, 'pushed')?.relatedCi?.find(ci => ci.id === '2')?.stale, true);
+});
+
+const pullCi = { reason: 'pullRequest' };
+test('a validation run queued before the current preview was first validated reads as an earlier revision', () => {
+  const store = createStore();
+  store.saveRepo(repo);
+  store.insertEvents([
+    pr('first', 1, { sourceCommit: 'c1', previewCommit: 'p1' }),
+    run('1', 2, 1, 'succeeded', 'p1', pullCi),
+    run('2', 3, 1, 'failed', 'p2', pullCi),
+    run('3', 4, 1, 'succeeded', 'p3', pullCi),
+    pr('pushed', 5, { sourceCommit: 'c3', previewCommit: 'p3' }),
+  ]);
+  const host = ciOf(store, 'pushed');
+  assert.deepEqual(staleness(host)?.sort(), [
+    ['1', true],
+    ['2', true],
+    ['3', false],
+  ]);
+  assert.deepEqual(
+    host?.ciSummary?.results.map(result => [result.run.id, result.tone]),
+    [['3', 'ok']],
+  );
+  // A run queued after the current preview's first run may test a newer preview: it stays unverified.
+  store.insertEvents([run('4', 6, 1, 'failed', 'p4', pullCi)]);
+  const later = ciOf(store, 'pushed');
+  assert.equal(later?.relatedCi?.find(ci => ci.id === '4')?.stale, undefined);
+  assert.deepEqual(
+    later?.ciSummary?.results.map(result => [result.run.id, result.note]),
+    [['4', 'revision unknown']],
+  );
+  store.close();
+});
+
+test('an unrecorded validation run stays unverified without an earlier queue time than a current preview run', () => {
+  const cases: [string, ActivityEvent[]][] = [
+    ['no run on the current preview', [run('2', 3, 1, 'failed', 'p2', pullCi)]],
+    ['same queue time', [run('2', 4, 1, 'failed', 'p2', pullCi), run('3', 4, 1, 'succeeded', 'p3', pullCi)]],
+    // Only a pull request trigger checks out the merge ref as it stands when the run is queued.
+    ['manual current preview run', [run('2', 3, 1, 'failed', 'p2', pullCi), run('3', 4, 1, 'succeeded', 'p3', { reason: 'manual' })]],
+    // Without its own SHA the run may have tested the current preview after the target branch moved.
+    ['no SHA', [run('2', 3, 1, 'failed', '', pullCi), run('3', 4, 1, 'succeeded', 'p3', pullCi)]],
+  ];
+  for (const [label, runs] of cases) {
+    const store = createStore();
+    store.saveRepo(repo);
+    store.insertEvents([
+      pr('first', 1, { sourceCommit: 'c1', previewCommit: 'p1' }),
+      pr('pushed', 5, { sourceCommit: 'c3', previewCommit: 'p3' }),
+      ...runs,
+    ]);
+    const earlier = ciOf(store, 'pushed')?.relatedCi?.find(ci => ci.id === '2');
+    assert.ok(earlier, label);
+    assert.equal(earlier.stale, undefined, label);
+    store.close();
+  }
+});
+
+test('filters and search reach a CI run shown only under another row', () => {
+  const store = createStore();
+  store.saveRepo(repo);
+  store.insertEvents([
+    pr('first', 1, { sourceCommit: 'c1' }),
+    run('1', 2, 1, 'succeeded', 'c1', branchCi),
+    { ...run('2', 3, 1, 'failed', 'c2', branchCi), title: 'Placeholder lint pipeline' },
+    run('3', 4, 1, 'succeeded', 'c3', branchCi),
+    pr('pushed', 5, { sourceCommit: 'c3' }),
+  ]);
+  // The failure tested an earlier revision, so it has no row of its own: it is listed under the PR.
+  const all = store.queryActivity();
+  assert.equal(ids(all.items).includes('2'), false);
+  assert.ok(ciOf(store, 'pushed')?.relatedCi?.some(ci => ci.id === '2'));
+  assert.ok(all.filterOptions?.includes('status:failed'), String(all.filterOptions));
+  assert.deepEqual(ids(store.queryActivity({ activityFilter: 'status:failed' }).items), ['2']);
+  assert.ok(ids(store.queryActivity({ search: 'placeholder lint' }).items).includes('2'));
+  store.close();
 });
