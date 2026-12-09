@@ -547,7 +547,7 @@ export function createActivityQuery(
     const page = db.prepare(query.sql).get(...query.params);
     const groups = JSON.parse(String(page?.groups)) as Group[];
     const countRows = JSON.parse(String(page?.counts)) as CountRow[];
-    const runs = page?.options && filter.type !== 'kind' && !needles.length ? attachedRuns(highlights) : [];
+    const runs = page?.options && !needles.length ? attachedRuns(highlights) : [];
     const attached = runs.length ? attachedOptions(db, memberScope(maxSequence, selected, [], names, runs), view) : [];
     const options = page?.options ? filterOptions([...(JSON.parse(String(page.options)) as FilterRow[]), ...attached]) : undefined;
     const selectedGroups = groups.slice(0, pageSize);

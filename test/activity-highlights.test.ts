@@ -1006,6 +1006,9 @@ test('filters and search reach a CI run shown only under another row', () => {
   assert.equal(ids(all.items).includes('2'), false);
   assert.ok(ciOf(store, 'pushed')?.relatedCi?.some(ci => ci.id === '2'));
   assert.ok(all.filterOptions?.includes('status:failed'), String(all.filterOptions));
+  // The menu keeps the choice when another type is selected.
+  const prs = store.queryActivity({ activityFilter: 'pr' }).filterOptions;
+  assert.ok(prs?.includes('status:failed'), String(prs));
   assert.deepEqual(ids(store.queryActivity({ activityFilter: 'status:failed' }).items), ['2']);
   assert.ok(ids(store.queryActivity({ search: 'placeholder lint' }).items).includes('2'));
   store.close();

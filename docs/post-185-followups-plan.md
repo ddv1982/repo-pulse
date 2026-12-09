@@ -53,6 +53,7 @@ A status or CI type filter already lists the runs attached to rows (`highlightSc
 - [x] Test first, seen failing: a failed run attached to a PR row offers `status:failed` in the filter menu, and the
       offered filter returns that run
 - [x] Test first, seen failing: searching an attached run's pipeline name returns that run
+- [x] Test first, seen failing (from review): the menu keeps those choices when a type filter is selected
 - [x] Implement: search scope includes attached runs, as the CI filters do; the filter menu adds the kinds and
       statuses of attached runs (not evidence, which their filter would not match)
 - [x] UI check: in the running app, the filter menu offers the status and search finds the run (the same check on
