@@ -46,9 +46,16 @@ export function createStoreState({ q }: StoreDb) {
     const row = q("SELECT data FROM settings WHERE key='activityRevision'").get();
     return row ? readActivityRevision(row.data) : '0';
   };
-  const bumpActivity = () =>
-    q(`INSERT INTO settings(key,data) VALUES('activityRevision','1')
-    ON CONFLICT(key) DO UPDATE SET data=CAST(data AS INTEGER)+1`).run();
+  const bump = (key: 'activityRevision' | 'contentRevision') =>
+    q(`INSERT INTO settings(key,data) VALUES(?,'1') ON CONFLICT(key) DO UPDATE SET data=CAST(data AS INTEGER)+1`).run(key);
+  // `activityRevision` tells the browser to read Activity again. `contentRevision` moves only when what rows say or
+  // which rows exist changes, so seen state alone keeps the Highlights projection and filtered cursors.
+  const contentRevision = () => String(q("SELECT data FROM settings WHERE key='contentRevision'").get()?.data ?? '0');
+  const bumpActivity = () => {
+    bump('activityRevision');
+    bump('contentRevision');
+  };
+  const bumpSeen = () => bump('activityRevision');
   const ciSeenRevision = () => String(q("SELECT data FROM settings WHERE key='ciSeenRevision'").get()?.data ?? '0');
   const bumpCiSeen = () =>
     q(`INSERT INTO settings(key,data) VALUES('ciSeenRevision','1')
@@ -209,6 +216,8 @@ export function createStoreState({ q }: StoreDb) {
   return {
     activityRevision,
     bumpActivity,
+    contentRevision,
+    bumpSeen,
     ciSeenRevision,
     bumpCiSeen,
     getSetting,

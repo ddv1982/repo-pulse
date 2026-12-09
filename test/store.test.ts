@@ -278,7 +278,15 @@ test('starting from scratch clears activity, checkpoints, jobs and baselines but
       .prepare('SELECT key FROM settings ORDER BY key')
       .all()
       .map(row => row.key),
-    ['activityRevision', 'checkout-followup:one', 'checkout:one:abc', 'refreshEnabled', 'refreshResumedAt', 'searchIndexVersion'],
+    [
+      'activityRevision',
+      'checkout-followup:one',
+      'checkout:one:abc',
+      'contentRevision',
+      'refreshEnabled',
+      'refreshResumedAt',
+      'searchIndexVersion',
+    ],
   );
   assert.equal(Number(store.activityRevision()), revision + 1, 'the page reloads its activity');
   assert.ok(diskSize() < before / 4, `compacted from ${before} to ${diskSize()} bytes`);
