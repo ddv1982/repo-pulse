@@ -419,6 +419,7 @@ export function createSync({
       );
       if (!prs) return null;
       items = [...items, ...prs.items];
+      gone = prs.gone;
       unreadable = addUnreadable(unreadable, prs.unreadable);
       unreadableLookups = prs.unreadableLookups;
     }

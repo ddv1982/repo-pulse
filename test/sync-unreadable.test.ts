@@ -807,7 +807,8 @@ test('a PR whose lookup came back unreadable stays in the warning on reads whose
       lookups.push(String(id));
       if (String(id) === '1' && readable) return cachedPr(1, 'completed');
       if (String(id) === '1') throw Object.assign(new Error('unreadable'), { code: 'UNREADABLE_RECORD', field: 'reviewers' });
-      throw Object.assign(new Error('gone'), { code: 'NOT_FOUND' });
+      // Still open but absent from the listing, so it stays missing and keeps its turn in the rotation.
+      return cachedPr(Number(id));
     },
   };
   const { store, sync, advance } = setup(provider, ['prs']);

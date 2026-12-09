@@ -170,10 +170,16 @@ test('a cached active PR that Azure can no longer read does not stall the prs st
   assert.equal(prs().error, null, 'one unreadable PR does not fail the page');
   assert.equal(prs().lastSuccess, new Date(BASE + 2000).toISOString(), 'the listing commits');
   assert.equal(fieldsOf(store.getEntity(repo.id, 'pr', '3')).status, 'completed', 'a readable sibling commits');
-  assert.equal(fieldsOf(store.getEntity(repo.id, 'pr', '1')).status, 'active', 'an unreadable PR is left as it was');
+  // A deleted or moved PR leaves the active set without a feed row, so it is not asked for again.
+  assert.equal(fieldsOf(store.getEntity(repo.id, 'pr', '1')).status, 'gone');
+  assert.equal(fieldsOf(store.getEntity(repo.id, 'pr', '2')).status, 'gone');
+  assert.deepEqual(
+    store.listEvents({ repoIds: [repo.id] }).filter(event => ['1', '2'].includes(String(event.data?.pullRequestId))).length,
+    2,
+  );
   store.saveStream({ ...prs(), nextAt: new Date(BASE + 2000).toISOString() });
   await sync.tick();
-  assert.deepEqual(lookups, ['1', '2', '3', '4', '5', '1'], 'later PRs get a turn instead of the same first three');
+  assert.deepEqual(lookups, ['1', '2', '3', '4', '5'], 'later PRs get a turn and gone PRs are not asked for again');
   assert.equal(fieldsOf(store.getEntity(repo.id, 'pr', '5')).status, 'completed');
   store.close();
 });
