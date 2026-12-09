@@ -401,9 +401,11 @@ function projectCi(
     const history = pullRequests.get(pr) ?? [];
     const evidence = validationRevision(entry, history, commit);
     const latest = history.findLast(item => !item.event.imported) ?? history.at(-1);
-    const head = validation
-      ? undefined
-      : firstQueued.get(landingKey(event.repoId, event.data?.sourceBranch, latest?.event.data?.sourceCommit));
+    // Only a pull request trigger checks out the merge ref as it stands, so only its queue time dates the preview.
+    const head =
+      !validation || event.data?.reason === 'pullRequest'
+        ? firstQueued.get(landingKey(event.repoId, event.data?.sourceBranch, latest?.event.data?.[commit]))
+        : undefined;
     const link = validationLink(entry, latest, evidence, commit, head);
     const current = latest?.event.data?.status === 'active' && evidence.revision >= 0 && !link.stale && !link.revisionUnverified;
     // A branch run counts only for the PR's current source commit; others stay in the PR's CI history.
@@ -421,9 +423,10 @@ function projectCi(
 }
 
 /**
- * When each commit of a source branch was first queued for CI, by Azure's clock. A branch run queued before the PR
- * head's first run tested a commit the head replaced, whether or not a PR snapshot ever recorded it. Only CI triggers
- * count: a manual or scheduled run can retest the head after a newer push.
+ * When each commit of a ref was first queued for its trigger, by Azure's clock. A branch run queued before the PR head's
+ * first CI run tested a commit the head replaced, and a validation run queued before the current preview's first PR
+ * run tested an earlier preview, whether or not a PR snapshot ever recorded it. Only those triggers count: a manual or
+ * scheduled run can retest an older commit after a newer push.
  */
 function firstQueuedCommits(builds: Entry[]) {
   const firstQueued = new Map<string, number>();
@@ -431,8 +434,9 @@ function firstQueuedCommits(builds: Entry[]) {
     const queued = Date.parse(event.data?.buildStartedAt ?? '');
     const ref = event.data?.sourceBranch;
     const tested = sha(event.data?.sourceVersion);
-    const ci = ['individualCI', 'batchedCI'].includes(event.data?.reason ?? '');
-    if (!ci || !Number.isFinite(queued) || !ref?.startsWith('refs/heads/') || !tested) continue;
+    const reason = event.data?.reason ?? '';
+    const triggered = ref?.startsWith('refs/pull/') ? reason === 'pullRequest' : ['individualCI', 'batchedCI'].includes(reason);
+    if (!triggered || !Number.isFinite(queued) || !ref?.startsWith('refs/') || !tested) continue;
     const key = landingKey(event.repoId, ref, tested);
     firstQueued.set(key, Math.min(queued, firstQueued.get(key) ?? queued));
   }
@@ -466,7 +470,7 @@ function validationLink(
   const preview = latest?.event.data?.status === 'active' ? sha(latest.event.data[commit]) : undefined;
   if (preview && link.sha !== preview) {
     const queued = Date.parse(entry.event.data?.buildStartedAt ?? '');
-    if (revision >= 0 || (headQueued !== undefined && queued < headQueued)) link.stale = true;
+    if (revision >= 0 || (link.sha && headQueued !== undefined && queued < headQueued)) link.stale = true;
     else link.revisionUnverified = true;
   }
   return link;

@@ -124,6 +124,15 @@ function memberScope(
   return { maxSequence, scope: conditions.join(' AND '), params, people: people.length > 0 || names.length > 0 };
 }
 
+const attachedRuns = (highlights: ReturnType<typeof activityHighlights>) =>
+  [...highlights.values()].flatMap(({ ci }) => ci?.map(run => run.id) ?? []);
+
+/** Kinds and statuses of the runs shown under other rows, which a CI type or status filter lists as rows. */
+function attachedOptions(db: import('node:sqlite').DatabaseSync, member: MemberScope, view: string): FilterRow[] {
+  const { sql, params } = matchedScope(member, { type: 'all' }, view);
+  return db.prepare(`${sql} SELECT DISTINCT kind,status,NULL AS evidence FROM matched`).all(...params) as FilterRow[];
+}
+
 function highlightScope(
   through: number,
   selected: string[] | undefined,
@@ -132,11 +141,9 @@ function highlightScope(
   filter: ActivityFilter,
   highlights: ReturnType<typeof activityHighlights>,
 ) {
+  // CI filters and search also list the runs shown under another row, as rows of their own.
   const ciFilter = (filter.type === 'kind' && filter.id === 'build') || filter.type === 'status';
-  const ids = [...highlights.keys()];
-  if (ciFilter) {
-    for (const { ci } of highlights.values()) for (const run of ci ?? []) ids.push(run.id);
-  }
+  const ids = [...highlights.keys(), ...(ciFilter || needles.length ? attachedRuns(highlights) : [])];
   const scope = memberScope(through, selected, needles, names, ids);
   if (filter.type === 'all' && !needles.length && !names.length) {
     const folds = ciFolds(highlights);
@@ -429,7 +436,6 @@ export function createActivityQuery(
   hydrate: (row: SqlRow) => ActivityEvent,
   requireRepo: (repoId: string) => unknown,
   contentRevision: () => string,
-  seenRevision: () => string,
 ) {
   db.function('matches_folded', { deterministic: true, varargs: true }, (text, ...terms) => {
     if (typeof text !== 'string') return 0;
@@ -480,7 +486,6 @@ export function createActivityQuery(
 
   function pageRevision(
     highlights: ReturnType<typeof activityHighlights>,
-    view: string,
     filtered: boolean,
     activityFilter: string,
     folds: MemberScope['folds'],
@@ -489,7 +494,8 @@ export function createActivityQuery(
     const stamp = createHash('sha256')
       .update(JSON.stringify([[...highlights.keys()], [...(folds?.values() ?? [])]]))
       .digest('base64url');
-    return `highlights:${stamp}:${view === 'new' ? seenRevision() : ''}:${filtered || activityFilter ? contentRevision() : ''}`;
+    // Read state never moves a group in the order, so marking rows seen keeps the cursor of every view valid.
+    return `highlights:${stamp}:${filtered || activityFilter ? contentRevision() : ''}`;
   }
 
   function materializePage(
@@ -533,7 +539,7 @@ export function createActivityQuery(
       position?.maxSequence ?? Number(db.prepare('SELECT COALESCE(MAX(sequence),0) AS id FROM activity_members').get()?.id);
     const highlights = readHighlights(maxSequence, selected);
     const member = highlightScope(maxSequence, selected, needles, names, filter, highlights);
-    const revision = pageRevision(highlights, view, Boolean(needles.length || names.length), activityFilter, member.folds);
+    const revision = pageRevision(highlights, Boolean(needles.length || names.length), activityFilter, member.folds);
     if (position && position.revision !== revision) {
       throw conflict('Activity changed while loading results. Try again.', 'ACTIVITY_CHANGED');
     }
@@ -541,7 +547,9 @@ export function createActivityQuery(
     const page = db.prepare(query.sql).get(...query.params);
     const groups = JSON.parse(String(page?.groups)) as Group[];
     const countRows = JSON.parse(String(page?.counts)) as CountRow[];
-    const options = page?.options ? filterOptions(JSON.parse(String(page.options))) : undefined;
+    const runs = page?.options && !needles.length ? attachedRuns(highlights) : [];
+    const attached = runs.length ? attachedOptions(db, memberScope(maxSequence, selected, [], names, runs), view) : [];
+    const options = page?.options ? filterOptions([...(JSON.parse(String(page.options)) as FilterRow[]), ...attached]) : undefined;
     const selectedGroups = groups.slice(0, pageSize);
     const items = materializePage(member, filter, selectedGroups, highlights);
     markLatestPrMilestones(db, items, maxSequence);

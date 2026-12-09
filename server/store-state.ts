@@ -56,10 +56,6 @@ export function createStoreState({ q }: StoreDb) {
     bump('contentRevision');
   };
   const bumpSeen = () => bump('activityRevision');
-  const ciSeenRevision = () => String(q("SELECT data FROM settings WHERE key='ciSeenRevision'").get()?.data ?? '0');
-  const bumpCiSeen = () =>
-    q(`INSERT INTO settings(key,data) VALUES('ciSeenRevision','1')
-            ON CONFLICT(key) DO UPDATE SET data=CAST(data AS INTEGER)+1`).run();
 
   function readKey<K extends SettingKey>(key: K): Settings[K] | undefined {
     const row = q('SELECT data FROM settings WHERE key=?').get(key);
@@ -218,8 +214,6 @@ export function createStoreState({ q }: StoreDb) {
     bumpActivity,
     contentRevision,
     bumpSeen,
-    ciSeenRevision,
-    bumpCiSeen,
     getSetting,
     setSetting,
     getBaseline,

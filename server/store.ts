@@ -42,7 +42,7 @@ export function createStore(path = ':memory:') {
     }
   };
   compact();
-  const queryActivity = createActivityQuery(db, events.hydrate, requireRepo, state.contentRevision, state.ciSeenRevision);
+  const queryActivity = createActivityQuery(db, events.hydrate, requireRepo, state.contentRevision);
 
   return {
     activityRevision: state.activityRevision,

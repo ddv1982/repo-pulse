@@ -11,7 +11,8 @@ import { present } from '../test/fixtures/typed.ts';
 import { setup } from './fixtures/ui-app.ts';
 import { testApp } from '../test/fixtures/app.ts';
 
-test('Git Graph shows a merged branch and exact CI links alongside the Activity feed', async t => {
+// About 370 lines of checks with no single slow step: 16 to 42 s alone, so the suite's 60 s limit is too close under load.
+test('Git Graph shows a merged branch and exact CI links alongside the Activity feed', { timeout: 120_000 }, async t => {
   const { source, local, repo, checkoutGit, commit } = checkoutFixture(cleanupStack(t));
   git(local, 'switch', '-c', 'graph-topic');
   const topicSubject = 'Feature branch work · Andre\u0301 Lane';
