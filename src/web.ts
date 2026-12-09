@@ -14,7 +14,7 @@ import { anyDialogOpen } from './ui/dialog.ts';
 import { localDay } from './ui/format.ts';
 import { required } from './ui/dom.ts';
 import { createFeedback } from './ui/feedback.ts';
-import { createGraphController } from './ui/git-graph.ts';
+import { createGraphController } from './ui/git-graph-controller.ts';
 import { createGroupState } from './ui/groups.ts';
 import { createHeaderActions } from './ui/header-actions.ts';
 import { createMenuManager } from './ui/menus.ts';
