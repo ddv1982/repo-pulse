@@ -19,10 +19,7 @@ export function createRepositoriesController(
     menus,
     request,
     getRepos: () => state().allRepos,
-    onAdded: async count => {
-      await load({ force: true });
-      feedback.toast(`${count} repositories watched.`);
-    },
+    onAdded: () => load({ force: true }),
   });
   const branchPicker = createBranchPicker(required('#branch-dialog', HTMLDialogElement), {
     load: async repoId => (await request('GET /api/repos/:id/checkout/branches', { params: { id: repoId } })).branches,

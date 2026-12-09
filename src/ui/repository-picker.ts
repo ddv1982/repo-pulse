@@ -27,8 +27,8 @@ interface PickerHost {
   request: typeof import('../api.ts').request;
   /** The watched repositories; their checkouts are shown as already watched. */
   getRepos: () => Repository[];
-  /** Called after at least one repository was added. */
-  onAdded: (count: number) => unknown;
+  /** Called after at least one repository was added. The picker shows the result itself. */
+  onAdded: () => unknown;
 }
 
 const KEY = 'repo-pulse-picker-folder';
@@ -41,9 +41,9 @@ const homePrefix = (path?: string) =>
 
 export function displayLocalPath(path: string, root?: string) {
   const value = String(path || '');
+  if (root && (value.startsWith(`${root}/`) || value.startsWith(`${root}\\`))) return `.${value.slice(root.length)}`;
   const home = homePrefix(value);
   if (home) return `~${value.slice(home.length)}`;
-  if (root && (value.startsWith(`${root}/`) || value.startsWith(`${root}\\`))) return `.${value.slice(root.length)}`;
   return value;
 }
 function highlight(text: string, query: string) {
@@ -72,6 +72,13 @@ export function createRepositoryPicker({ menus, request, getRepos, onAdded }: Pi
     message = '',
     generation = 0;
   let remembered: string | undefined;
+  /** Whether the Add repositories panel around the picker was open at the last look. */
+  let shown = false;
+  /**
+   * Whether the panel shows the list without the reader having opened it. Such a list is not an open menu: acting
+   * outside leaves it alone and page refreshes go on. Opening or closing the list by hand ends it.
+   */
+  let listed = false;
   const selected: Map<string, CheckoutItem> = new Map();
   try {
     remembered = localStorage.getItem(KEY) || undefined;
@@ -92,7 +99,9 @@ export function createRepositoryPicker({ menus, request, getRepos, onAdded }: Pi
     );
   // The listbox is open while the menu manager names it, so another menu opening closes it.
   const isOpen = () => menus.isOpen(LISTBOX);
+  const visible = () => isOpen() || listed;
   function setOpen(value: boolean) {
+    listed = false;
     if (value) menus.open(LISTBOX);
     else menus.closed(LISTBOX);
   }
@@ -180,7 +189,7 @@ export function createRepositoryPicker({ menus, request, getRepos, onAdded }: Pi
     ]
       .filter(Boolean)
       .join(' · ');
-    return html`<li id="checkout-option-${index}" role="option" aria-selected="${checked}" aria-disabled="${disabled || adding}" ${action('picker-option')} data-picker-option="${index}" title="${`${item.localPath} · ${item.remote.project} · ${item.remote.organization}`}" class="picker-option ${index === active ? 'active' : ''}"><span class="picker-check" aria-hidden="true">${disabled || checked ? '☑' : '☐'}</span><span><b>${highlight(item.remote.repoName, query)}</b><small title="${item.localPath}">${highlight(displayLocalPath(item.localPath, data?.path), query)}</small>${context ? html`<small>${context}</small>` : emptyHtml}</span><span class="picker-badges">${item.multiple ? html`<span class="chip">${item.remote.name}</span>` : emptyHtml}${disabled ? html`<span class="chip">Watched</span>` : emptyHtml}</span></li>`;
+    return html`<li id="checkout-option-${index}" role="option" aria-selected="${checked}" aria-disabled="${disabled || adding}" ${action('picker-option')} data-picker-option="${index}" title="${`${item.localPath} · ${item.remote.project} · ${item.remote.organization}`}" class="picker-option ${index === active ? 'active' : ''}"><span class="picker-check" aria-hidden="true">${disabled ? '✓' : checked ? '☑' : '☐'}</span><span><b>${highlight(item.remote.repoName, query)}</b><small title="${item.localPath}">${highlight(displayLocalPath(item.localPath, data?.path), query)}${context ? ` · ${context}` : ''}</small></span><span class="picker-badges">${item.multiple ? html`<span class="chip">${item.remote.name}</span>` : emptyHtml}${disabled ? html`<span class="chip">Watched</span>` : emptyHtml}</span></li>`;
   }
   /** @param list The rows options() returned for the current mode. */
   function optionsMarkup(list: FolderOption[] | CheckoutItem[]) {
@@ -205,7 +214,14 @@ export function createRepositoryPicker({ menus, request, getRepos, onAdded }: Pi
   function footerMarkup() {
     if (mode === 'folders')
       return html`<div class="actions picker-footer"><button class="btn primary sm" type="button" ${action('picker-use')} ${!data || loading ? html`disabled` : emptyHtml}>Use this folder</button><button class="ghost sm" type="button" ${action('picker-cancel')}>Cancel</button></div>`;
-    return html`<div class="picker-chips">${[...selected].map(([key, item]) => html`<span class="chip">${item.remote.repoName}${item.multiple ? ` · ${item.remote.name}` : ''}<button type="button" ${action('picker-remove')} data-key="${key}" aria-label="Remove ${item.remote.repoName} ${item.remote.name}" ${adding ? html`disabled` : emptyHtml}>×</button></span>`)}</div><div class="actions picker-footer"><button class="btn primary" type="button" ${action('picker-add')} ${!selected.size || adding ? html`disabled` : emptyHtml}>${adding ? 'Watching selected…' : `Watch ${selected.size} selected`}</button><span class="help">Nothing is added until you press Watch selected.</span></div>`;
+    return html`<div class="picker-chips">${[...selected].map(([key, item]) => html`<span class="chip">${item.remote.repoName}${item.multiple ? ` · ${item.remote.name}` : ''}<button type="button" ${action('picker-remove')} data-key="${key}" aria-label="Remove ${item.remote.repoName} ${item.remote.name}" ${adding ? html`disabled` : emptyHtml}>×</button></span>`)}</div><div class="actions picker-footer"><button class="btn primary" type="button" ${action('picker-add')} ${!selected.size || adding ? html`disabled` : emptyHtml} ${adding ? html`aria-busy="true"` : emptyHtml}>${adding ? 'Watching selected…' : `Watch ${selected.size} selected`}</button></div>`;
+  }
+  function countText(list: FolderOption[] | CheckoutItem[]) {
+    if (mode === 'folders') {
+      const count = (list as FolderOption[]).filter(folder => !folder.up).length;
+      return `${count} ${count === 1 ? 'folder' : 'folders'}`;
+    }
+    return `${list.length} ${list.length === 1 ? 'repository' : 'repositories'} · ${selected.size} selected · no Azure requests until you watch`;
   }
   function render() {
     if (!host?.isConnected) return;
@@ -215,12 +231,23 @@ export function createRepositoryPicker({ menus, request, getRepos, onAdded }: Pi
     setHtml(
       host,
       html`<div class="picker-root-row"><nav class="picker-crumbs" aria-label="Local folder">${crumbsMarkup()}</nav><div class="actions"><button class="btn sm" type="button" ${action('picker-browse')} ${adding ? html`disabled` : emptyHtml}>Change folder</button><button class="ghost sm" type="button" ${action('picker-rescan')} aria-label="Rescan folder" title="Rescan local folder" ${loading || adding ? html`disabled` : emptyHtml}>↻</button></div></div>
-      <label for="checkout-search" class="picker-label">${label}</label><div class="picker-input"><input id="checkout-search" class="search" ${action('search-checkouts')} role="combobox" autocomplete="off" aria-expanded="${isOpen()}" aria-controls="checkout-options" aria-autocomplete="list" ${isOpen() && list.length && !loading ? html`aria-activedescendant="checkout-option-${active}"` : emptyHtml} placeholder="${mode === 'folders' ? 'Folder name or /path/to/folder' : 'Search repository or folder name…'}" value="${query}" ${adding ? html`readonly` : emptyHtml}><button class="ghost" type="button" ${action('picker-toggle')} aria-label="${isOpen() ? 'Close' : 'Open'} repository picker" ${adding ? html`disabled` : emptyHtml}>▾</button></div>
-      <div class="picker-results" ${isOpen() ? emptyHtml : html`hidden`}><ul id="checkout-options" role="listbox" aria-label="${label}" ${mode === 'checkouts' ? html`aria-multiselectable="true"` : emptyHtml} ${loading ? html`aria-busy="true"` : emptyHtml}>${optionsMarkup(list)}</ul><p class="help picker-count">${loading ? 'Only local disk is read.' : `${list.length} ${mode === 'folders' ? 'folders' : 'checkout remotes'} shown · no Azure requests`}</p></div>
+      <label for="checkout-search" class="picker-label">${label}</label><div class="picker-input"><input id="checkout-search" class="search" ${action('search-checkouts')} role="combobox" autocomplete="off" aria-expanded="${visible()}" aria-controls="checkout-options" aria-autocomplete="list" ${isOpen() && list.length && !loading ? html`aria-activedescendant="checkout-option-${active}"` : emptyHtml} placeholder="${mode === 'folders' ? 'Folder name or /path/to/folder' : 'Search repository or folder name…'}" value="${query}" ${adding ? html`readonly` : emptyHtml}><button class="ghost" type="button" ${action('picker-toggle')} aria-label="${visible() ? 'Close' : 'Open'} repository picker" ${adding ? html`disabled` : emptyHtml}>▾</button></div>
+      <div class="picker-results" ${visible() ? emptyHtml : html`hidden`}><ul id="checkout-options" role="listbox" aria-label="${label}" ${mode === 'checkouts' ? html`aria-multiselectable="true"` : emptyHtml} ${loading ? html`aria-busy="true"` : emptyHtml}>${optionsMarkup(list)}</ul><p class="help picker-count">${loading ? 'Only local disk is read.' : countText(list)}</p></div>
       ${error ? html`<div class="banner warn" role="alert"><div>${error}</div></div>` : emptyHtml}${(data?.warnings || []).map(warning => html`<p class="help">${warning}</p>`)}
       ${footerMarkup()}
-      <p class="help" role="status" aria-live="polite">${message || (!loading && isOpen() ? `${list.length} matches. ${selected.size} selected.` : '')}</p>`,
+      <p class="${message ? 'help' : 'sr'}" role="status" aria-live="polite">${message || (!loading && visible() ? countText(list) : '')}</p>`,
     );
+  }
+  /** Opening the panel opens the list and reads the remembered folder, so the first view shows the checkouts. */
+  function followPanel() {
+    const open = Boolean(host?.isConnected && host.closest('details')?.open);
+    if (open && !shown && !adding && !isOpen()) {
+      listed = true;
+      render();
+      if (!data && !loading) void readFolder(remembered);
+    }
+    if (!open) listed = false;
+    shown = open;
   }
   async function choose(index: number) {
     if (loading || adding) return;
@@ -267,13 +294,17 @@ export function createRepositoryPicker({ menus, request, getRepos, onAdded }: Pi
       }
     }
     try {
-      if (added) await onAdded(added);
+      if (added) await onAdded();
     } catch (cause) {
       failures.push(messageOf(cause));
     }
     adding = false;
     error = failures.join(' ');
-    message = `${added} repositories watched. All their remote branches are watched.`;
+    message = !added
+      ? ''
+      : added === 1
+        ? '1 repository watched. All its remote branches are watched.'
+        : `${added} repositories watched. All their remote branches are watched.`;
     render();
   }
   function cancel() {
@@ -291,7 +322,7 @@ export function createRepositoryPicker({ menus, request, getRepos, onAdded }: Pi
    */
   const actions: Actions<PickerAction> = {
     'picker-toggle'() {
-      setOpen(!isOpen());
+      setOpen(!visible());
       render();
       if (isOpen() && !data && !loading) void readFolder(remembered);
     },
@@ -341,10 +372,16 @@ export function createRepositoryPicker({ menus, request, getRepos, onAdded }: Pi
     active: () => adding || isOpen(),
     mount(element: HTMLElement | null) {
       host = element ?? undefined;
-      if (!host) return;
+      if (!host) {
+        shown = false;
+        return;
+      }
       render();
+      if (boundHost !== host) shown = false;
+      followPanel();
       if (boundHost === host) return;
       boundHost = host;
+      host.closest('details')?.addEventListener('toggle', followPanel);
       // Choosing an option keeps focus in the search box.
       host.onmousedown = event => {
         if (event.target instanceof Element && event.target.closest('[data-picker-option]')) event.preventDefault();
