@@ -40,25 +40,28 @@ export function createStoreQueries({ q }: StoreDb, events: Pick<StoreEvents, 'hy
    */
   function commitActivity(repoId: string, commits?: string[]) {
     if (commits && !commits.length) return [];
-    const ids = commits?.map(() => '?').join(',');
+    const filterJson = commits ? JSON.stringify(commits.map(sha => sha.toLowerCase())) : undefined;
     const build = "lower(json_extract(e.data,'$.data.sourceVersion'))";
     const merge = "lower(json_extract(e.data,'$.data.mergeCommit'))";
     const head = "lower(json_extract(data,'$.data.sourceCommit'))";
+    const inCommits = 'IN (SELECT value FROM json_each(?))';
     return q(`WITH latest_pr AS (
       SELECT e.id,e.data,m.observed,m.time,ROW_NUMBER() OVER (PARTITION BY CAST(json_extract(e.data,'$.data.pullRequestId') AS TEXT)
         ORDER BY m.observed DESC,m.time DESC,e.id DESC) AS position
-      FROM events e JOIN activity_members m ON m.event_id=e.id WHERE e.repo_id=? AND m.kind='pr'
+      FROM events e JOIN activity_members m ON m.event_id=e.id WHERE e.repo_id=? AND json_extract(e.data,'$.kind')='pr'
     ), matching AS (
-      SELECT e.id,e.data,m.kind,m.observed,m.time,
-        CASE m.kind WHEN 'build' THEN ${build} ELSE ${merge} END AS sha
+      SELECT e.id,e.data,'build' AS kind,m.observed,m.time,${build} AS sha
       FROM events e JOIN activity_members m ON m.event_id=e.id
-      WHERE e.repo_id=? AND ((m.kind='build' AND ${ids ? `${build} IN (${ids})` : `${build} IS NOT NULL`})
-        OR (m.kind='pr' AND json_extract(e.data,'$.data.status')='completed'
-          AND ${ids ? `${merge} IN (${ids})` : `${merge} IS NOT NULL`}))
+      WHERE e.repo_id=? AND json_extract(e.data,'$.kind')='build' AND ${filterJson ? `${build} ${inCommits}` : `${build} IS NOT NULL`}
+      UNION ALL
+      SELECT e.id,e.data,'pr' AS kind,m.observed,m.time,${merge} AS sha
+      FROM events e JOIN activity_members m ON m.event_id=e.id
+      WHERE e.repo_id=? AND json_extract(e.data,'$.kind')='pr' AND json_extract(e.data,'$.data.status')='completed'
+        AND ${filterJson ? `${merge} ${inCommits}` : `${merge} IS NOT NULL`}
       UNION ALL
       SELECT id,data,'pr',observed,time,${head} FROM latest_pr
       WHERE position=1 AND json_extract(data,'$.data.status')='active'
-        AND ${ids ? `${head} IN (${ids})` : `${head} IS NOT NULL`}
+        AND ${filterJson ? `${head} ${inCommits}` : `${head} IS NOT NULL`}
     ), ranked AS (
       SELECT *,ROW_NUMBER() OVER (PARTITION BY sha,kind,
         COALESCE(json_extract(data,'$.data.buildId'),json_extract(data,'$.data.pullRequestId'),id)
@@ -66,7 +69,14 @@ export function createStoreQueries({ q }: StoreDb, events: Pick<StoreEvents, 'hy
       FROM matching
     )
     SELECT id,data,sha FROM ranked WHERE position=1 ORDER BY time DESC,observed DESC,id DESC`)
-      .all(repoId, repoId, ...(commits ?? []), ...(commits ?? []), ...(commits ?? []))
+      .all(
+        repoId,
+        repoId,
+        ...(filterJson ? [filterJson] : []),
+        repoId,
+        ...(filterJson ? [filterJson] : []),
+        ...(filterJson ? [filterJson] : []),
+      )
       .map(row => ({ sha: String(row.sha), event: readEvent(row) }));
   }
   /** The pull request, its CI and its pushes, for an event of a pull request or a CI run on its merge ref. */

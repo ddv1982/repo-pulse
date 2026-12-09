@@ -127,18 +127,19 @@ test('resolution strips credentials and connection check never claims CLI accoun
   assert(!calls.some(args => args.includes('get-access-token')));
 });
 
-test('active PR reads are explicitly repo-scoped and exact PR reconciliation uses typed CLI', async () => {
+test('active PR reads are explicitly repo-scoped and exact PR reconciliation uses REST', async () => {
   const calls: string[][] = [];
   const client = createAzureClient({
     cli: fakeCli(async args => {
       calls.push(args);
-      return args[0] === 'repos' ? { pullRequestId: 123, repository: { id: 'repo1' } } : { value: [] };
+      return args.includes('pullRequestId=123') ? { pullRequestId: 123, repository: { id: 'repo1' } } : { value: [] };
     }),
   });
   await client.read(repo, 'prs', window);
   assert(present(calls[0]).includes('searchCriteria.repositoryId=repo1'));
   assert.equal((await client.pullRequest(repo, 123)).pullRequestId, 123);
-  assert.deepEqual(present(calls[1]).slice(0, 3), ['repos', 'pr', 'show']);
+  assert.deepEqual(present(calls[1]).slice(0, 3), ['read', 'git', 'pullrequests']);
+  assert(present(calls[1]).includes('pullRequestId=123'));
   const foreign = createAzureClient({ cli: fakeCli(async () => ({ pullRequestId: 123, repository: { id: 'different' } })) });
   await assert.rejects(foreign.pullRequest(repo, 123), { code: 'WRONG_REPOSITORY' });
   // A readable identity that names another pull request is a wrong answer, not an unreadable record.
@@ -419,16 +420,20 @@ test('a single commit read returns its parents and the push that brought it, and
       return body;
     }),
   });
+  const id2 = 'c'.repeat(40),
+    id3 = 'd'.repeat(40),
+    id4 = 'e'.repeat(40);
   assert.deepEqual(await client.commit(repo, id.toUpperCase()), { parents: [parent], pushId: 41 });
+  assert.deepEqual(await client.commit(repo, id), { parents: [parent], pushId: 41 }, 'immutable commit reads reuse the cache');
   assert(present(calls[0]).includes(`commitId=${id}`));
   assert(present(calls[0]).includes('changeCount=0'));
-  body = { commitId: id, parents: [] };
-  assert.deepEqual(await client.commit(repo, id), { parents: [], pushId: null });
+  body = { commitId: id2, parents: [] };
+  assert.deepEqual(await client.commit(repo, id2), { parents: [], pushId: null });
   await assert.rejects(client.commit(repo, 'main'), { code: 'INVALID_QUERY' });
-  body = { commitId: id, parents: ['not-a-sha'] };
-  await assert.rejects(client.commit(repo, id), { code: 'INVALID_RESPONSE' });
-  body = { commitId: id };
-  await assert.rejects(client.commit(repo, id), { code: 'INVALID_RESPONSE' });
+  body = { commitId: id3, parents: ['not-a-sha'] };
+  await assert.rejects(client.commit(repo, id3), { code: 'INVALID_RESPONSE' });
+  body = { commitId: id4 };
+  await assert.rejects(client.commit(repo, id4), { code: 'INVALID_RESPONSE' });
   assert.equal(calls.length, 4);
 });
 
@@ -592,3 +597,25 @@ for (const { stream, patch, field, expected } of objectDisplayCases) {
     }
   });
 }
+
+test('repositoryInfo reads repository metadata via REST and checkConnection reuses bundled extension info', async () => {
+  const calls: string[][] = [];
+  const client = createAzureClient({
+    cli: fakeCli(async args => {
+      calls.push(args);
+      if (args[0] === 'version') return { 'azure-cli': '2.93.0', extensions: { 'azure-devops': '1.0.2' } };
+      if (args[0] === 'account') return { user: { name: 'existing@example.test' } };
+      if (args[2] === 'repository')
+        return { id: 'repo1', name: 'Repo', defaultBranch: 'refs/heads/main', project: { id: 'project1', name: 'Project' } };
+      return { value: [] };
+    }),
+  });
+  const status = await client.checkConnection();
+  assert.equal(status.available, true);
+  assert.equal(status.extension, '1.0.2');
+  assert.ok(!calls.some(args => args[0] === 'extension'), 'bundled extension info skips az extension show');
+  const info = await client.repositoryInfo(repo);
+  assert.equal(info.defaultBranch, 'refs/heads/main');
+  await client.repositoryInfo(repo);
+  assert.equal(calls.filter(args => args[2] === 'repository').length, 1, 'repositoryInfo reuses its short cache');
+});

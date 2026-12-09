@@ -1021,3 +1021,79 @@ test('an unexpected read failure shows the generic stream error and logs its sta
   );
   store.close();
 });
+
+test('idle activeBuilds and closedPrs back off on production cadences and wake activeBuilds when a build starts', async () => {
+  const store = createStore();
+  store.saveRepo(repo);
+  let time = BASE;
+  let buildItems: import('../src/contract.ts').AzureStreamRecord[] = [];
+  const sync = createSync({
+    store,
+    now: () => time,
+    provider: {
+      async read(_repo, stream) {
+        return { items: stream === 'builds' ? buildItems : [], nextCursor: null };
+      },
+    },
+  });
+  sync.refresh();
+  for (const state of store.getStreams())
+    if (!['activeBuilds', 'closedPrs', 'builds'].includes(state.stream)) store.saveStream({ ...state, nextAt: '2099-01-01T00:00:00Z' });
+  await sync.tick();
+  await sync.tick();
+  await sync.tick();
+  const byStream = (name: string) => present(store.getStreams().find(state => state.stream === name));
+  assert.equal(Date.parse(byStream('closedPrs').nextAt) - time, 15 * 60000);
+  assert.equal(Date.parse(byStream('activeBuilds').nextAt) - time, 30 * 60000);
+  // When builds observes a running build, activeBuilds wakes back up to the normal interval.
+  buildItems = [
+    {
+      id: 99,
+      repository: { id: 'a' },
+      status: 'inProgress',
+      queueTime: new Date(time + 180000).toISOString(),
+      sourceBranch: 'refs/heads/main',
+      sourceVersion: 'a'.repeat(40),
+    },
+  ];
+  time += 180000;
+  await sync.tick();
+  assert.equal(Date.parse(byStream('activeBuilds').nextAt) - time, 180000);
+  store.close();
+});
+
+test('concurrent turns read different repositories together but one stream at a time per repository', async () => {
+  const store = createStore();
+  store.saveRepo(repo);
+  store.saveRepo({ ...repo, id: 'two', name: 'Two', azureId: 'b', webUrl: 'https://dev.azure.com/org/P/_git/Two' });
+  const open = new Map<string, number>();
+  let maxPerRepo = 0;
+  let maxTotal = 0;
+  let reads = 0;
+  const sync = createSync({
+    store,
+    pollMs: 5,
+    concurrency: 3,
+    provider: {
+      async read(target) {
+        open.set(target.azureId, (open.get(target.azureId) ?? 0) + 1);
+        maxPerRepo = Math.max(maxPerRepo, ...open.values());
+        maxTotal = Math.max(
+          maxTotal,
+          [...open.values()].reduce((sum, count) => sum + count, 0),
+        );
+        await new Promise(resolve => setTimeout(resolve, 10));
+        open.set(target.azureId, (open.get(target.azureId) ?? 1) - 1);
+        reads++;
+        return { items: [], nextCursor: null };
+      },
+    },
+  });
+  sync.refresh();
+  sync.start();
+  while (reads < 6) await new Promise(resolve => setTimeout(resolve, 5));
+  await sync.stop();
+  assert.equal(maxPerRepo, 1, 'two streams of one repository never read at once');
+  assert.equal(maxTotal, 2, 'the two repositories read alongside each other');
+  store.close();
+});

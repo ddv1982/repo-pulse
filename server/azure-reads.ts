@@ -20,9 +20,11 @@ const repositoryPath = (route: Route) => `${segment(route.project)}/_apis/git/re
 /** Every read Repo Pulse may make, by area and resource, with the path below the organization it reads. */
 const READS = {
   git: {
+    repository: (route: Route) => repositoryPath(route),
     pushes: (route: Route) => `${repositoryPath(route)}/pushes`,
     refs: (route: Route) => `${repositoryPath(route)}/refs`,
-    pullrequests: (route: Route) => `${repositoryPath(route)}/pullrequests`,
+    pullrequests: (route: Route) =>
+      `${repositoryPath(route)}/pullrequests${route.pullRequestId !== undefined ? `/${segment(route.pullRequestId)}` : ''}`,
     commits: (route: Route) => `${repositoryPath(route)}/commits${route.commitId !== undefined ? `/${segment(route.commitId)}` : ''}`,
     diffs: (route: Route) => `${repositoryPath(route)}/diffs/commits`,
     annotatedtags: (route: Route) => `${repositoryPath(route)}/annotatedtags/${segment(route.objectId)}`,

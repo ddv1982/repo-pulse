@@ -232,6 +232,7 @@ export function migrate(conn: StoreDb, deps: MigrationDeps) {
         time TEXT NOT NULL, observed_at TEXT NOT NULL, seen INTEGER NOT NULL, imported INTEGER NOT NULL, data TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS events_time ON events(time DESC,observed_at DESC);
+      CREATE INDEX IF NOT EXISTS events_repo ON events(repo_id);
       CREATE TABLE IF NOT EXISTS streams (repo_id TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
         stream TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(repo_id,stream));
       CREATE TABLE IF NOT EXISTS entities (repo_id TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
@@ -243,6 +244,7 @@ export function migrate(conn: StoreDb, deps: MigrationDeps) {
         search_text TEXT NOT NULL,observed REAL NOT NULL,time REAL NOT NULL
       );
       CREATE INDEX IF NOT EXISTS activity_group ON activity_members(group_key);
+      CREATE INDEX IF NOT EXISTS activity_group_order ON activity_members(group_key,observed DESC,time DESC,event_id DESC);
       CREATE INDEX IF NOT EXISTS activity_kind ON activity_members(kind);
       CREATE TABLE IF NOT EXISTS enrichment (event_id TEXT PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY,repo_id TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
@@ -261,6 +263,10 @@ export function migrate(conn: StoreDb, deps: MigrationDeps) {
         WHERE json_extract(data,'$.kind')='pr';
       CREATE INDEX IF NOT EXISTS events_push_id ON events(repo_id,json_extract(data,'$.data.pushId'))
         WHERE json_extract(data,'$.kind')='push';
+      CREATE INDEX IF NOT EXISTS events_build_commit ON events(repo_id,lower(json_extract(data,'$.data.sourceVersion')))
+        WHERE json_extract(data,'$.kind')='build';
+      CREATE INDEX IF NOT EXISTS events_build_branch ON events(repo_id,json_extract(data,'$.data.sourceBranch'))
+        WHERE json_extract(data,'$.kind')='build';
       CREATE INDEX IF NOT EXISTS events_branch_boundary ON events(repo_id,json_extract(data,'$.data.name'),julianday(time) DESC)
         WHERE json_extract(data,'$.kind') IN ('branch-created','branch-deleted') AND json_extract(data,'$.data.evidence')='push';
     `);

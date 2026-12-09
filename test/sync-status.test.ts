@@ -525,3 +525,14 @@ test('a failed reset shows overall even with no enabled repository', () => {
   });
   assert.deepEqual(none, { overall: { state: 'problem', reason: 'Starting from scratch failed. Try again.' }, repos: {} });
 });
+
+test('a stream scheduled further out than 10 minutes is synced until that schedule is late', () => {
+  const closedPrs = { lastSuccess: ago(11), lastAttempt: ago(11), nextAt: iso(NOW + 4 * MINUTE), quietCycles: 0 };
+  assert.equal(status({ a: { closedPrs } }).repos.a?.state, 'synced');
+  assert.equal(
+    status({ a: { closedPrs: { ...closedPrs, lastSuccess: ago(20), lastAttempt: ago(20), nextAt: ago(5) } } }).repos.a?.state,
+    'delayed',
+  );
+  // A failed attempt since then makes the far nextAt a retry backoff, which does not extend freshness.
+  assert.equal(status({ a: { closedPrs: { ...closedPrs, lastAttempt: ago(1) } } }).repos.a?.state, 'delayed');
+});

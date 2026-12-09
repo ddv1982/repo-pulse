@@ -21,7 +21,11 @@ const stamp = (value: string | number) => {
  * Event rows and their index: inserting, the activity membership and labels each row is listed and searched by, the
  * enrichment overlay, and acknowledgement. None of these writes opens a transaction; the facade owns them.
  */
-export function createStoreEvents({ db, q }: StoreDb, state: Pick<StoreState, 'requireRepo' | 'bumpActivity' | 'bumpSeen'>) {
+export function createStoreEvents(
+  { db, q }: StoreDb,
+  state: Pick<StoreState, 'requireRepo' | 'bumpActivity' | 'bumpSeen'>,
+  onSeenChanged?: (changedIds: string[]) => void,
+) {
   const { requireRepo, bumpActivity } = state;
   /**
    * The boundary for event rows: `enrichment` is the JSON overlay column joined from the enrichment table.
@@ -80,7 +84,7 @@ export function createStoreEvents({ db, q }: StoreDb, state: Pick<StoreState, 'r
   /** Inserts new events and indexes them; `inserted` runs for each event that was not stored yet. */
   function insert(events: ActivityEvent[], inserted: (event: StoredEvent) => void) {
     const statement = q('INSERT OR IGNORE INTO events(id,repo_id,time,observed_at,seen,imported,data) VALUES(?,?,?,?,?,?,?)');
-    let any = false;
+    const touchedRepos = new Set<string>();
     for (const event of events) {
       requireRepo(event.repoId);
       if (!event.id || !event.kind) throw invalid('Event ID and kind are required.');
@@ -100,10 +104,10 @@ export function createStoreEvents({ db, q }: StoreDb, state: Pick<StoreState, 'r
       if (result.changes) {
         saveMembership(value);
         inserted(value);
-        any = true;
+        touchedRepos.add(event.repoId);
       }
     }
-    if (any) bumpActivity();
+    if (touchedRepos.size) bumpActivity(touchedRepos);
   }
 
   function enrich(id: string, data: unknown) {
@@ -118,7 +122,7 @@ export function createStoreEvents({ db, q }: StoreDb, state: Pick<StoreState, 'r
     q('INSERT INTO enrichment(event_id,data) VALUES(?,?) ON CONFLICT(event_id) DO UPDATE SET data=excluded.data').run(id, serialized);
     // Enrichment affects search/details only, never alert identity, timing or acknowledgement.
     indexLabels({ ...event, data: { ...event.data, ...overlay } });
-    bumpActivity();
+    bumpActivity(event.repoId);
     return { ...event, data: { ...event.data, ...overlay } };
   }
   const exists = (id: string) => Boolean(q('SELECT 1 FROM events WHERE id=?').get(id));
@@ -128,7 +132,10 @@ export function createStoreEvents({ db, q }: StoreDb, state: Pick<StoreState, 'r
     const value = Number(Boolean(seen));
     const statement = q('UPDATE events SET seen=? WHERE id=? AND imported=0 AND seen<>?');
     const changedIds = ids.filter(id => statement.run(value, id, value).changes);
-    if (changedIds.length) state.bumpSeen();
+    if (changedIds.length) {
+      state.bumpSeen();
+      onSeenChanged?.(changedIds);
+    }
     return changedIds;
   }
 

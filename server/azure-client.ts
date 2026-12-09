@@ -85,6 +85,7 @@ export function reviewOf(threads: unknown, evaluations: unknown): PullRequestRev
 }
 
 const PAGE = 100;
+const IMMUTABLE_TTL_MS = 60 * 60_000;
 const iso = (value: string | undefined) => {
   if (!value) return undefined;
   const date = new Date(value);
@@ -208,7 +209,11 @@ export function createAzureClient({ cli, now = Date.now }: { cli?: AzureClientCl
     promise.catch(() => {
       if (cache.get(key)?.promise === promise) cache.delete(key);
     });
-    if (cache.size > 200) for (const [entry, value] of cache) if (value.expires <= now()) cache.delete(entry);
+    if (cache.size > 500) {
+      const current = now();
+      for (const [entry, value] of cache) if (value.expires <= current) cache.delete(entry);
+      while (cache.size > 500) cache.delete(cache.keys().next().value ?? '');
+    }
     return promise;
   }
   /** A read of this repository's project, and of the repository itself for a Git resource. Absent query values are left out. */
@@ -218,7 +223,7 @@ export function createAzureClient({ cli, now = Date.now }: { cli?: AzureClientCl
     resource: AzureResource<A>,
     query: Record<string, string | number | null | undefined> = {},
     route: AzureRead['route'] = {},
-    shared = false,
+    shared: boolean | number = false,
   ): Promise<unknown> => {
     const request = azureRead(area, resource, {
       organization: normalizeOrganization(repo.organization),
@@ -229,17 +234,25 @@ export function createAzureClient({ cli, now = Date.now }: { cli?: AzureClientCl
       // Policy evaluations exist only as a preview API.
       apiVersion: area === 'policy' ? '7.1-preview.1' : '7.1',
     });
-    return shared ? cached(JSON.stringify(request), () => cli.read(request), 45_000) : cli.read(request);
+    const ttl = typeof shared === 'number' ? shared : shared ? 45_000 : 0;
+    return ttl > 0 ? cached(JSON.stringify(request), () => cli.read(request), ttl) : cli.read(request);
   };
-  const range = (repo: AzureRepo, base: string, target: string, skip: number) =>
-    invoke(repo, 'git', 'commits', {
-      'searchCriteria.$top': PAGE,
-      'searchCriteria.$skip': skip,
-      'searchCriteria.compareVersion.version': target,
-      'searchCriteria.compareVersion.versionType': 'commit',
-      'searchCriteria.itemVersion.version': base,
-      'searchCriteria.itemVersion.versionType': 'commit',
-    });
+  const range = (repo: AzureRepo, base: string, target: string, skip: number, limit = PAGE) =>
+    invoke(
+      repo,
+      'git',
+      'commits',
+      {
+        'searchCriteria.$top': limit,
+        'searchCriteria.$skip': skip,
+        'searchCriteria.compareVersion.version': target,
+        'searchCriteria.compareVersion.versionType': 'commit',
+        'searchCriteria.itemVersion.version': base,
+        'searchCriteria.itemVersion.versionType': 'commit',
+      },
+      {},
+      IMMUTABLE_TTL_MS,
+    );
   return {
     /** Resolve immutable object IDs without reading the current value of a historical tag name. */
     async tagCommit(repo: AzureRepo, object: string): Promise<{ commit: string } | { unavailable: string }> {
@@ -248,7 +261,7 @@ export function createAzureClient({ cli, now = Date.now }: { cli?: AzureClientCl
       while (visited.size < 8 && !visited.has(candidate)) {
         visited.add(candidate);
         try {
-          const commit = await invoke(repo, 'git', 'commits', { changeCount: 0 }, { commitId: candidate }, true);
+          const commit = await invoke(repo, 'git', 'commits', { changeCount: 0 }, { commitId: candidate }, IMMUTABLE_TTL_MS);
           if (objectId(fieldOf(commit, 'commitId')) !== candidate)
             throw cliError('INVALID_RESPONSE', 'Azure returned a different commit than requested.');
           return { commit: candidate };
@@ -257,7 +270,7 @@ export function createAzureClient({ cli, now = Date.now }: { cli?: AzureClientCl
         }
         let tag;
         try {
-          tag = await invoke(repo, 'git', 'annotatedtags', {}, { objectId: candidate }, true);
+          tag = await invoke(repo, 'git', 'annotatedtags', {}, { objectId: candidate }, IMMUTABLE_TTL_MS);
         } catch (error) {
           if (!isAppError(error, 'not-found')) throw error;
           return { unavailable: 'The recorded Git object is unavailable in Azure DevOps or does not point to a commit.' };
@@ -285,15 +298,22 @@ export function createAzureClient({ cli, now = Date.now }: { cli?: AzureClientCl
     },
     async tagFiles(repo: AzureRepo, base: string, target: string, skip: number, limit = PAGE) {
       if (base === target) return { comparison: { base, target, common: base, ahead: 0, behind: 0 }, items: [], nextSkip: null };
-      const raw = await invoke(repo, 'git', 'diffs', {
-        baseVersion: base,
-        baseVersionType: 'commit',
-        targetVersion: target,
-        targetVersionType: 'commit',
-        diffCommonCommit: 'false',
-        $top: limit,
-        $skip: skip,
-      });
+      const raw = await invoke(
+        repo,
+        'git',
+        'diffs',
+        {
+          baseVersion: base,
+          baseVersionType: 'commit',
+          targetVersion: target,
+          targetVersionType: 'commit',
+          diffCommonCommit: 'false',
+          $top: limit,
+          $skip: skip,
+        },
+        {},
+        IMMUTABLE_TTL_MS,
+      );
       return tagFilesOf(raw, base, target, skip);
     },
     async tagCommits(repo: AzureRepo, base: string, target: string, skip: number): Promise<TagPage<PushCommit>> {
@@ -315,23 +335,26 @@ export function createAzureClient({ cli, now = Date.now }: { cli?: AzureClientCl
           'Azure CLI and the DevOps extension are already installed. Existing CLI credentials will be used when you add a repository.',
       };
       try {
-        const version = await cached('cli-version', () => cli.run(['version']), 300_000);
-        result.version = textOf(fieldOf(version, 'azure-cli'));
         // account show reads local account metadata only; it never acquires, prints or returns a token.
-        try {
-          const account = await cli.run(['account', 'show']);
-          const name = textOf(fieldOf(fieldOf(account, 'user'), 'name'))?.trim();
-          if (name) {
-            result.signedIn = true;
-            result.account = { name };
-            result.message = 'Existing Azure CLI sign-in detected. No additional setup is needed; choose repositories to watch.';
-          }
-        } catch {
-          // The DevOps extension may already use its own configured credentials.
-          // Lack of an Entra account must not force a redundant login/setup flow.
+        const versionPromise = cached('cli-version', () => cli.run(['version']), 300_000);
+        const accountPromise = Promise.resolve()
+          .then(() => cli.run(['account', 'show']))
+          .catch(() => undefined);
+        const [version, account] = await Promise.all([versionPromise, accountPromise]);
+        result.version = textOf(fieldOf(version, 'azure-cli'));
+        const name = textOf(fieldOf(fieldOf(account, 'user'), 'name'))?.trim();
+        if (name) {
+          result.signedIn = true;
+          result.account = { name };
+          result.message = 'Existing Azure CLI sign-in detected. No additional setup is needed; choose repositories to watch.';
         }
-        const extension = await cached('cli-extension', () => cli.run(['extension', 'show', '--name', 'azure-devops']), 300_000);
-        result.extension = textOf(fieldOf(extension, 'version'));
+        const bundledExt = textOf(fieldOf(fieldOf(version, 'extensions'), 'azure-devops'));
+        if (bundledExt) {
+          result.extension = bundledExt;
+        } else {
+          const extension = await cached('cli-extension', () => cli.run(['extension', 'show', '--name', 'azure-devops']), 300_000);
+          result.extension = textOf(fieldOf(extension, 'version'));
+        }
         if (repository || organization) {
           const org = normalizeOrganization(repository?.organization ?? organization);
           const verify = async () => {
@@ -381,6 +404,29 @@ export function createAzureClient({ cli, now = Date.now }: { cli?: AzureClientCl
         const error = caught as { code?: string; message: string };
         return { ...result, available: false, code: error.code || 'CLI_ERROR', message: error.message };
       }
+    },
+    /** Reads repository metadata (including default branch) over REST without spawning az. */
+    async repositoryInfo(repo: AzureRepo, { fresh = false }: { fresh?: boolean } = {}): Promise<ResolvedRepository> {
+      const organization = normalizeOrganization(repo.organization);
+      const raw = await invoke(repo, 'git', 'repository', {}, {}, fresh ? false : 300_000);
+      const id = textOf(fieldOf(raw, 'id')),
+        resolved = textOf(fieldOf(raw, 'name')),
+        projectName = textOf(fieldOf(fieldOf(raw, 'project'), 'name')),
+        projectId = textOf(fieldOf(fieldOf(raw, 'project'), 'id'));
+      if (!id || !resolved || !projectName || projectId === undefined)
+        throw cliError('INVALID_RESPONSE', 'Azure DevOps did not return repository metadata.');
+      const defaultBranch = textOf(fieldOf(raw, 'defaultBranch'));
+      return {
+        id: repositoryKey(organization, id),
+        organization,
+        project: projectName,
+        projectId,
+        azureId: id,
+        name: resolved,
+        webUrl: `${organization}/${encodeURIComponent(projectName)}/_git/${encodeURIComponent(resolved)}`,
+        defaultBranch: defaultBranch?.startsWith('refs/heads/') && defaultBranch.length > 'refs/heads/'.length ? defaultBranch : null,
+        disabled: false,
+      };
     },
     async resolveRepository(input: string | RepositoryInput): Promise<ResolvedRepository> {
       const parsed = typeof input === 'string' ? parseRemote(input) : input;
@@ -565,17 +611,7 @@ export function createAzureClient({ cli, now = Date.now }: { cli?: AzureClientCl
      */
     async pullRequest(repo: AzureRepo, id: string | number): Promise<AzurePullRequest> {
       if (!/^\d+$/.test(String(id))) throw new Error('Invalid PR ID');
-      const raw = await cli.run([
-        'repos',
-        'pr',
-        'show',
-        '--id',
-        String(id),
-        '--organization',
-        normalizeOrganization(repo.organization),
-        '--detect',
-        'false',
-      ]);
+      const raw = await invoke(repo, 'git', 'pullrequests', {}, { pullRequestId: String(id) });
       const prId = recordId('prs', raw);
       if (!isRecord(raw) || (prId !== undefined && prId !== String(id)))
         throw cliError('INVALID_RESPONSE', 'Azure CLI did not return the requested repository pull request.');
@@ -599,14 +635,14 @@ export function createAzureClient({ cli, now = Date.now }: { cli?: AzureClientCl
      * One page of commits reachable from the old tip but not from the new one. Empty means the old tip
      * is an ancestor of the new one (a fast-forward); anything else means the update dropped history.
      */
-    async droppedCommits(repo: AzureRepo, oldSha: string, newSha: string): Promise<AzurePage<unknown>> {
+    async droppedCommits(repo: AzureRepo, oldSha: string, newSha: string, limit = PAGE): Promise<AzurePage<unknown>> {
       if (![oldSha, newSha].every(sha => typeof sha === 'string' && /^[0-9a-f]{40}$/i.test(sha)))
         throw cliError('INVALID_QUERY', 'Commit queries require at most 100 complete commit IDs.');
       const old = oldSha.toLowerCase(),
         current = newSha.toLowerCase();
       if (/^0+$/.test(old) || /^0+$/.test(current) || old === current) return { items: [], nextCursor: null };
       // Azure walks from compareVersion until itemVersion, so the old tip is compared against the new one.
-      const raw = await range(repo, current, old, 0);
+      const raw = await range(repo, current, old, 0, limit);
       const page = pageOf(raw, everyItem, noField, { mode: 'skip' });
       if (
         page.items.some(item => {
@@ -623,7 +659,7 @@ export function createAzureClient({ cli, now = Date.now }: { cli?: AzureClientCl
     async commit(repo: AzureRepo, commitId: string): Promise<{ parents: string[]; pushId: number | null }> {
       if (typeof commitId !== 'string' || !/^[0-9a-f]{40}$/i.test(commitId))
         throw cliError('INVALID_QUERY', 'A commit read requires a complete commit ID.');
-      const raw = await invoke(repo, 'git', 'commits', { changeCount: 0 }, { commitId: commitId.toLowerCase() });
+      const raw = await invoke(repo, 'git', 'commits', { changeCount: 0 }, { commitId: commitId.toLowerCase() }, IMMUTABLE_TTL_MS);
       const parents: unknown = fieldOf(raw, 'parents');
       const ids = Array.isArray(parents) ? parents.filter(parent => typeof parent === 'string' && /^[0-9a-f]{40}$/i.test(parent)) : [];
       if (!Array.isArray(parents) || ids.length !== parents.length) throw cliError('INVALID_RESPONSE', 'Azure returned an invalid commit.');
@@ -639,18 +675,20 @@ export function createAzureClient({ cli, now = Date.now }: { cli?: AzureClientCl
     async prReview(repo: AzureRepo, pullRequestId: string | number): Promise<PullRequestReview> {
       const id = String(pullRequestId);
       if (!/^\d+$/.test(id) || !repo.projectId) throw cliError('INVALID_QUERY', 'Invalid pull request.');
-      const threads = await invoke(repo, 'git', 'pullrequestthreads', {}, { pullRequestId: id });
-      const evaluations = await invoke(repo, 'policy', 'evaluations', {
-        artifactId: `vstfs:///CodeReview/CodeReviewId/${repo.projectId}/${id}`,
-        includeNotApplicable: 'true',
-      });
+      const [threads, evaluations] = await Promise.all([
+        invoke(repo, 'git', 'pullrequestthreads', {}, { pullRequestId: id }),
+        invoke(repo, 'policy', 'evaluations', {
+          artifactId: `vstfs:///CodeReview/CodeReviewId/${repo.projectId}/${id}`,
+          includeNotApplicable: 'true',
+        }),
+      ]);
       return reviewOf(fieldOf(threads, 'value'), fieldOf(evaluations, 'value'));
     },
     async pushCommits(repo: AzureRepo, pushId: string | number, cursor: PageCursor = {}): Promise<AzurePage<Record<string, unknown>>> {
       if (!/^\d+$/.test(String(pushId))) throw new Error('Invalid push ID');
       const skip = Number(cursor?.skip || 0);
       if (!Number.isSafeInteger(skip) || skip < 0) throw new Error('Invalid page cursor');
-      const raw = await invoke(repo, 'git', 'commits', { pushId, top: PAGE, skip });
+      const raw = await invoke(repo, 'git', 'commits', { pushId, top: PAGE, skip }, {}, IMMUTABLE_TTL_MS);
       // A commit that is not an object has nothing to show, so it is left out.
       return pageOf(
         raw,

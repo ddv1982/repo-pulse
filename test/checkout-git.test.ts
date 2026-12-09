@@ -544,8 +544,8 @@ test('conditional includes, transport and signing keys in checkout config are re
   assert.notEqual((await createCheckoutGit({ matchesRemote: url => url === remote }).status(repo)).state, 'unavailable');
 });
 
-test('checkout status scans local config and index once per reading', async t => {
-  const { repo, remote } = checkoutFixture(t);
+test('checkout status scans local config and index once per reading and caches unchanged checkouts', async t => {
+  const { local, repo, remote } = checkoutFixture(t);
   let indexScans = 0;
   const checkoutGit = createCheckoutGit({
     matchesRemote: url => url === remote,
@@ -557,4 +557,16 @@ test('checkout status scans local config and index once per reading', async t =>
   const status = await checkoutGit.status(repo);
   assert.equal(status.state, 'current');
   assert.equal(indexScans, 1);
+  // A fresh reading on an unchanged checkout reuses the stat/config-verified command check without rescanning the index.
+  assert.equal((await checkoutGit.status(repo, { fresh: true })).state, 'current');
+  assert.equal(indexScans, 1);
+  // Modifying local config immediately invalidates the command check cache.
+  git(local, 'config', 'core.sshCommand', 'echo blocked');
+  assert.equal((await checkoutGit.status(repo, { fresh: true })).state, 'unavailable');
+  git(local, 'config', '--unset', 'core.sshCommand');
+  // The main worktree's config.worktree counts too once worktree config is on.
+  git(local, 'config', 'extensions.worktreeConfig', 'true');
+  assert.equal((await checkoutGit.status(repo, { fresh: true })).state, 'current');
+  git(local, 'config', '--worktree', 'core.sshCommand', 'echo blocked');
+  assert.equal((await checkoutGit.status(repo, { fresh: true })).state, 'unavailable');
 });

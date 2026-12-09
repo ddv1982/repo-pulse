@@ -19,7 +19,8 @@ export type AppProvider = Pick<
   | 'tagBranchTip'
   | 'tagFiles'
   | 'tagCommits'
->;
+> &
+  Partial<Pick<AzureProvider, 'repositoryInfo'>>;
 
 /**
  * The sync calls the routes make. Live mode passes createSync with the background checks, and demo mode demoSync.
@@ -28,6 +29,7 @@ export type AppProvider = Pick<
 export type AppSync = {
   status: () => SyncEngineStatus;
   refresh: (repoIds?: string[], authOnly?: boolean) => RefreshStatus;
+  wake?: () => void;
   reset?: (clear: () => void) => Promise<void>;
   forget?: (repoId: string) => void;
 };

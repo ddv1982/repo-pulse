@@ -44,9 +44,15 @@ type BackgroundKind = 'rewrite' | 'history';
 const SNAPSHOT_TTL_MS = 2 * 60000;
 const HISTORY_WINDOW_TTL_MS = 10 * 60000;
 const BUSY_POLL_MS = 100;
+const MAX_IDLE_POLL_MS = 15000;
 const FOREGROUND_CHECK_COOLDOWN_MS = 60000;
 const RECENT_READ_MS = 30000;
 const LIVE_TURNS = 6;
+const CLOSED_PR_ACTIVE_MS = 15 * 60000;
+const CLOSED_PR_QUIET_MS = 30 * 60000;
+const IDLE_ACTIVE_BUILDS_MS = 30 * 60000;
+const QUIET_REFS_MS = 30 * 60000;
+const LONG_QUIET_REFS_MS = 60 * 60000;
 
 /** Both lists of the readable IDs of records left out, and both counts of those without one. */
 function addIds(sum: UnreadableIds | undefined, more: UnreadableIds | undefined): UnreadableIds | undefined {
@@ -258,6 +264,7 @@ export function createSync({
   refsIntervalMs = 600000,
   pollMs = 1000,
   overlapMs = 120000,
+  concurrency = 1,
   background = {},
   normalizer = createNormalizer({ store, now }),
 }: {
@@ -271,11 +278,15 @@ export function createSync({
   refsIntervalMs?: number;
   pollMs?: number | undefined;
   overlapMs?: number;
+  concurrency?: number;
   background?: Partial<Record<BackgroundKind, () => unknown>>;
 }) {
   const { normalize, reconcileRefs } = normalizer;
+  const maxConcurrent = Math.max(1, Math.floor(concurrency));
   let timer: ReturnType<typeof setTimeout> | undefined;
   let active: Promise<boolean | undefined> | null | undefined;
+  const activeTurns = new Set<Promise<boolean | undefined>>();
+  const inFlight = new Map<string, { repoId: string; stream: StreamName }>();
   // `stopped` is whether stop() asked the scheduler to end; `resetting` only pauses it, so a stop during a reset still wins.
   let stopped = false;
   let resetting = false;
@@ -283,7 +294,6 @@ export function createSync({
   const refreshedAt: Map<string, number> = new Map();
   const signInRetriedAt = new Map<string, number>();
   let foregroundCheckedAt = -Infinity;
-  let reading: { repoId: string; stream: StreamName } | null = null;
   /**
    * User refreshes not yet answered, by `repoId:stream`, with the refresh generation each asked for.
    * Kept here because the persisted manual flag only marks them while automatic checks are off.
@@ -325,7 +335,18 @@ export function createSync({
    * Rewrite checks and history import alternate, so neither queue can take every background turn.
    * History import is explicit, so it also runs while automatic checks are off; rewrite checks wait for them.
    */
+  let backgroundRunning = false;
   async function runBackground(automatic: boolean) {
+    // Concurrent turns share one background worker; a second turn must not start the same job again.
+    if (backgroundRunning) return false;
+    backgroundRunning = true;
+    try {
+      return await runBackgroundOnce(automatic);
+    } finally {
+      backgroundRunning = false;
+    }
+  }
+  async function runBackgroundOnce(automatic: boolean) {
     const other: BackgroundKind = nextBackground === 'rewrite' ? 'history' : 'rewrite';
     for (const kind of [nextBackground, other]) {
       if (kind === 'rewrite' && !automatic) continue;
@@ -362,9 +383,17 @@ export function createSync({
         .filter(repo => !repo.disabled)
         .map(repo => [repo.id, repo]),
     );
+    // Streams of one repository write the same entities, so they read one at a time; other repositories run alongside.
+    const busyRepos = new Set([...inFlight.values()].map(entry => entry.repoId));
     const due = store
       .getStreams()
-      .filter(state => repos.has(state.repoId) && (automatic || state.manual) && Date.parse(String(state.nextAt || 0)) <= now());
+      .filter(
+        state =>
+          repos.has(state.repoId) &&
+          !busyRepos.has(state.repoId) &&
+          (automatic || state.manual) &&
+          Date.parse(String(state.nextAt || 0)) <= now(),
+      );
     if (!(now() - Date.parse(lastTurn.live ?? '') < SNAPSHOT_TTL_MS)) continuingSnapshots.clear();
     if (continuingSnapshots.size) {
       const dueKeys = new Set(due.map(state => `${state.repoId}:${state.stream}`));
@@ -439,13 +468,47 @@ export function createSync({
     // A refresh requested after this window opened must survive the commit of a page read before it.
     const latest = store.getStreams().find(entry => entry.repoId === repo.id && entry.stream === state.stream) || state;
     const quietCycles = output.events.some(event => !event.imported) ? 0 : (state.quietCycles || 0) + 1;
-    const cadence = !isForeground() || quietCycles >= 2 ? Math.max(intervalMs, 300000) : intervalMs;
+    const foreground = isForeground();
+    const cadence = foreground
+      ? quietCycles >= 4
+        ? Math.max(intervalMs, 600000)
+        : quietCycles >= 2
+          ? Math.max(intervalMs, 300000)
+          : intervalMs
+      : quietCycles >= 6
+        ? Math.max(intervalMs, 1200000)
+        : quietCycles >= 4
+          ? Math.max(intervalMs, 600000)
+          : Math.max(intervalMs, 300000);
+    const nextInitialized = working.initialized || !incomplete;
+    const hasActiveBuild = () => {
+      const statuses = new Map(store.listEntities(repo.id, 'build').map(entry => [entry.id, entry.data.status]));
+      for (const entity of output.entities) {
+        if (entity.type === 'build') statuses.set(entity.id, entity.data.status);
+      }
+      return [...statuses.values()].some(status => status !== 'completed');
+    };
+    const delayForStream = () => {
+      if (state.stream === 'refs') {
+        if (foreground && quietCycles < 4) return refsIntervalMs;
+        return quietCycles >= 8 || (!foreground && quietCycles >= 4)
+          ? Math.max(refsIntervalMs, LONG_QUIET_REFS_MS)
+          : Math.max(refsIntervalMs, QUIET_REFS_MS);
+      }
+      if (state.stream === 'closedPrs' && nextInitialized && (working.initialized || intervalMs >= 60000)) {
+        return foreground && quietCycles < 2 ? Math.max(cadence, CLOSED_PR_ACTIVE_MS) : Math.max(cadence, CLOSED_PR_QUIET_MS);
+      }
+      if (state.stream === 'activeBuilds' && nextInitialized && (working.initialized || intervalMs >= 60000)) {
+        return hasActiveBuild() || Boolean(read.unreadableLookups?.length) ? cadence : Math.max(cadence, IDLE_ACTIVE_BUILDS_MS);
+      }
+      return cadence;
+    };
     const at = now();
     const interval = state.stream === 'refs' ? refsIntervalMs : intervalMs;
     const next = complete
       ? completePage(working, latest, {
           at,
-          delayMs: state.stream === 'refs' ? refsIntervalMs : cadence,
+          delayMs: delayForStream(),
           catchUp: at - Date.parse(working.window.until) > interval && refreshEnabled(store),
           quietCycles,
           warning: warningOf(state.stream, read.unreadable),
@@ -454,7 +517,7 @@ export function createSync({
           // (and reconcileRefs writes no tag baseline and saves no new ref), so the first complete snapshot records the
           // refs, including one that was unreadable, without a "first seen" event. The warning the incomplete snapshot
           // leaves shows this.
-          initialized: working.initialized || !incomplete,
+          initialized: nextInitialized,
         })
       : nextPage(working, latest, {
           at,
@@ -465,6 +528,14 @@ export function createSync({
           unreadableIds: read.unreadableIds,
         });
     store.commitPage({ repoId: repo.id, stream: state.stream, state: next, ...output });
+    // If builds just saw a running/queued build, wake activeBuilds from its long idle sweep.
+    if (state.stream === 'builds' && output.entities.some(entity => entity.type === 'build' && entity.data.status !== 'completed')) {
+      const activeStream = store.getStreams().find(entry => entry.repoId === repo.id && entry.stream === 'activeBuilds');
+      const wakeAt = at + intervalMs;
+      if (activeStream && !activeStream.error && !activeStream.pending && Date.parse(activeStream.nextAt) > wakeAt) {
+        store.saveStream({ ...activeStream, nextAt: iso(wakeAt) });
+      }
+    }
     counters.pages++;
     const key = `${repo.id}:${state.stream}`;
     if (!complete && isSnapshot(state.stream)) continuingSnapshots.set(key, working.window.until);
@@ -494,7 +565,7 @@ export function createSync({
     // Only a successful partial read puts the snapshot back in the queue.
     continuingSnapshots.delete(key);
     const working = startPage(state, now(), overlapMs, continuing);
-    reading = { repoId: state.repoId, stream: state.stream };
+    inFlight.set(key, { repoId: state.repoId, stream: state.stream });
     const watch = watchOf(repo.id);
     try {
       const read = await readPage(repo, working, watch);
@@ -513,8 +584,27 @@ export function createSync({
       if ((requested.get(key)?.generation ?? 0) <= working.windowGeneration) requested.delete(key);
       counters.errors++;
     } finally {
-      reading = null;
+      inFlight.delete(key);
     }
+  }
+  function idleDelayMs() {
+    if (pollMs < 1000 || pollMs >= MAX_IDLE_POLL_MS) return pollMs;
+    const automatic = refreshEnabled(store);
+    const enabled = new Set(
+      store
+        .listRepos()
+        .filter(repo => !repo.disabled)
+        .map(repo => repo.id),
+    );
+    let earliest = Infinity;
+    const current = now();
+    for (const state of store.getStreams()) {
+      if (!enabled.has(state.repoId) || (!automatic && !state.manual)) continue;
+      const dueAt = Date.parse(String(state.nextAt || 0));
+      if (Number.isFinite(dueAt) && dueAt < earliest) earliest = dueAt;
+    }
+    if (!Number.isFinite(earliest)) return MAX_IDLE_POLL_MS;
+    return Math.min(MAX_IDLE_POLL_MS, Math.max(pollMs, earliest - current));
   }
   // Due streams normally start within seconds; one full budget minute late means the shared CLI queue is behind.
   function lag() {
@@ -539,43 +629,74 @@ export function createSync({
     });
     return active;
   }
+  function launchTurn() {
+    const turn = runPage().finally(() => {
+      activeTurns.delete(turn);
+      if (active === turn) active = activeTurns.values().next().value ?? null;
+    });
+    activeTurns.add(turn);
+    active ??= turn;
+    return turn;
+  }
+  function pump() {
+    if (halted()) return;
+    if (maxConcurrent === 1) {
+      tick()
+        .then(more => schedule(Boolean(more)))
+        .catch((error: unknown) => {
+          counters.errors++;
+          logUnexpected('Sync turn failed', error);
+          schedule();
+        });
+      return;
+    }
+    if (activeTurns.size >= maxConcurrent) return;
+    ensureStreams();
+    const { due } = dueStreams(refreshEnabled(store));
+    const slots = due.length ? Math.min(maxConcurrent - activeTurns.size, due.length) : activeTurns.size === 0 ? 1 : 0;
+    for (let i = 0; i < slots; i++) {
+      launchTurn()
+        .then(more => schedule(Boolean(more)))
+        .catch((error: unknown) => {
+          counters.errors++;
+          logUnexpected('Sync turn failed', error);
+          schedule();
+        });
+    }
+    if (!slots && !activeTurns.size) schedule(false);
+  }
   function schedule(fast = false) {
     if (halted()) return;
     // The turn that a reset waited for can finish after the reset has already scheduled the next one.
     clearTimeout(timer);
     // A failed turn must not reject unobserved (that would end the process) or stop polling.
-    timer = setTimeout(
-      () => {
-        tick()
-          .then(schedule)
-          .catch((error: unknown) => {
-            counters.errors++;
-            logUnexpected('Sync turn failed', error);
-            schedule();
-          });
-      },
-      fast ? Math.min(BUSY_POLL_MS, pollMs) : pollMs,
-    );
+    const delay = fast ? Math.min(BUSY_POLL_MS, pollMs) : activeTurns.size ? pollMs : idleDelayMs();
+    timer = setTimeout(pump, delay);
     timer.unref?.();
+  }
+  function wake() {
+    if (halted() || !timer) return;
+    schedule(true);
   }
   return {
     start() {
       if (timer) return;
       stopped = false;
       ensureStreams();
-      schedule();
+      schedule(false);
     },
     stop() {
       stopped = true;
       continuingSnapshots.clear();
       clearTimeout(timer);
       timer = undefined;
-      return active;
+      return activeTurns.size ? Promise.allSettled(activeTurns).then(() => undefined) : active;
     },
     tick,
+    wake,
     checkOnForeground() {
       const at = now();
-      if (halted() || reading || !refreshEnabled(store) || at - foregroundCheckedAt < FOREGROUND_CHECK_COOLDOWN_MS) return;
+      if (halted() || inFlight.size || !refreshEnabled(store) || at - foregroundCheckedAt < FOREGROUND_CHECK_COOLDOWN_MS) return;
       const { due, repos } = dueStreams(true);
       if (due.length) return;
       const streams = store.getStreams().filter(state => repos.has(state.repoId));
@@ -587,6 +708,7 @@ export function createSync({
       if (!candidate) return;
       store.saveStream({ ...candidate, nextAt: iso(at) });
       foregroundCheckedAt = at;
+      wake();
     },
     /**
      * Runs `clear` with no turn in flight, then forgets the refreshes and rotation the cleared data asked for.
@@ -597,7 +719,8 @@ export function createSync({
       clearTimeout(timer);
       timer = undefined;
       // A page in flight sees `resetting` and drops its result instead of writing it after `clear`.
-      await active?.catch(() => {});
+      if (activeTurns.size) await Promise.allSettled(activeTurns);
+      else await active?.catch(() => {});
       try {
         clear();
         delete backgroundProblems.rewrite;
@@ -621,7 +744,7 @@ export function createSync({
      */
     forget(repoId: string) {
       watches.set(repoId, watchOf(repoId) + 1);
-      if (reading?.repoId === repoId) reading = null;
+      for (const stream of AZURE_STREAMS) inFlight.delete(`${repoId}:${stream}`);
       refreshedAt.delete(repoId);
       signInRetriedAt.delete(repoId);
       lookups.forget(repoId);
@@ -655,6 +778,7 @@ export function createSync({
           generation: next.refreshGeneration || 0,
         });
       }
+      wake();
       return { scheduled: true };
     },
     status(): SyncEngineStatus {
@@ -673,9 +797,9 @@ export function createSync({
         if (!enabled.has(repoId) || (state?.refreshGeneration || 0) < generation) requested.delete(key);
         else inProgress.push({ repoId, stream });
       }
-      if (reading) inProgress.push({ ...reading });
+      for (const entry of inFlight.values()) inProgress.push({ ...entry });
       return {
-        running: Boolean(active),
+        running: Boolean(active || activeTurns.size),
         stopped,
         ...counters,
         streams: store.getStreams().length,

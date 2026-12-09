@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { resolve, dirname, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { timingSafeEqual } from 'node:crypto';
@@ -140,7 +140,9 @@ function checkLocalRequest(req: IncomingMessage) {
   if (req.headers['sec-fetch-site'] === 'cross-site' && !pageLoad) throw forbidden('Cross-site requests are not allowed.');
 }
 
-async function staticFile(pathname: string, res: ServerResponse) {
+const staticCache = new Map<string, { etag: string; content: Buffer }>();
+
+async function staticFile(pathname: string, req: IncomingMessage, res: ServerResponse) {
   const alias: Record<string, string> = {
     '/': 'web/index.html',
     '/app.css': 'web/app.css',
@@ -156,8 +158,24 @@ async function staticFile(pathname: string, res: ServerResponse) {
   const path = resolve(root, relative);
   if (!(built ? ['src', 'web'] : ['web']).some(dir => path.startsWith(resolve(root, dir) + sep))) return false;
   try {
-    const content = await readFile(path);
-    res.writeHead(200, { 'content-type': `${TYPES[extname(path)]}; charset=utf-8` }).end(content);
+    const info = await stat(path);
+    const etag = `"${info.size.toString(16)}-${Math.trunc(info.mtimeMs).toString(16)}"`;
+    let entry = staticCache.get(path);
+    if (!entry || entry.etag !== etag) {
+      entry = { etag, content: await readFile(path) };
+      if (staticCache.size >= 128) staticCache.delete(staticCache.keys().next().value ?? '');
+      staticCache.set(path, entry);
+    }
+    const headers = {
+      'content-type': `${TYPES[extname(path)]}; charset=utf-8`,
+      'cache-control': 'no-cache',
+      etag,
+    };
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, headers).end();
+      return true;
+    }
+    res.writeHead(200, headers).end(entry.content);
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
@@ -205,7 +223,7 @@ export function createHttpServer({
       checkLocalRequest(req);
       const url = new URL(String(req.url), `http://${req.headers.host}`);
       const path = url.pathname;
-      if (req.method === 'GET' && (await staticFile(path, res))) return;
+      if (req.method === 'GET' && (await staticFile(path, req, res))) return;
       if (!path.startsWith('/api/')) return json(res, 404, { message: 'Not found.' } satisfies ErrorResponse);
       if (path === '/api/session' && req.method === 'POST') {
         if (!launch || !matches(req.headers['x-repo-pulse-launch'], launch))

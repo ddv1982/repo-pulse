@@ -134,6 +134,30 @@ type UncertainTags = { all: boolean; names: string[] };
 /** A ref update the push names, which every branch and tag update does. */
 const named = (ref: AzureRefUpdate): ref is AzureRefUpdate & { name: string } => typeof ref.name === 'string';
 
+/** Whether a ref snapshot entry matches the stored active ref with no change to persist. */
+const sameRef = (previous: RefEntity | undefined, name: string, item: AzureRef, isTag: boolean) =>
+  previous?.active === true &&
+  previous.objectId === item.objectId &&
+  previous.name === name &&
+  (!isTag || previous.peeledObjectId === item.peeledObjectId);
+
+/** Builds an active ref entity for a snapshot entry, or undefined when the stored ref already matches it. */
+function refSnapshotEntity(previous: RefEntity | undefined, name: string, item: AzureRef, isTag: boolean): Entity | undefined {
+  if (sameRef(previous, name, item, isTag)) return undefined;
+  return {
+    type: 'ref',
+    id: name,
+    data: {
+      name,
+      objectId: item.objectId,
+      ...(isTag && item.peeledObjectId ? { peeledObjectId: item.peeledObjectId } : {}),
+      active: true,
+      lastPushId: previous?.lastPushId,
+      lastPushObservedAt: previous?.lastPushObservedAt,
+    },
+  };
+}
+
 /**
  * Turns Azure DevOps stream payloads and complete ref snapshots into stored events, entities, and rewrite jobs.
  */
@@ -181,6 +205,8 @@ export function createNormalizer({ store, now = Date.now }: { store: NormalizeSt
       : value;
     const changed = !previous || JSON.stringify(previous.fingerprint) !== JSON.stringify(comparable);
     const revision = (previous?.revision || 0) + Number(changed);
+    const storedSame =
+      Boolean(previous) && !changed && previous?.status === value.status && JSON.stringify(previous?.fingerprint) === JSON.stringify(value);
     return {
       previous,
       changed,
@@ -188,7 +214,10 @@ export function createNormalizer({ store, now = Date.now }: { store: NormalizeSt
       sourceId: historical
         ? `history:${key}:${fingerprint({ ...value, votes: undefined, previewCommit: undefined })}`
         : `${key}:${(previous?.revision || 0) + 1}:${fingerprint({ ...value, previewCommit: value.previewCommit ?? undefined })}`,
-      entity: historical ? null : ({ type, id: key, data: { fingerprint: value, status: value.status, revision } } satisfies Entity),
+      entity:
+        historical || storedSame
+          ? null
+          : ({ type, id: key, data: { fingerprint: value, status: value.status, revision } } satisfies Entity),
     };
   }
   /**
@@ -426,7 +455,7 @@ export function createNormalizer({ store, now = Date.now }: { store: NormalizeSt
     const at = iso(now());
     const uncertain: UncertainTags = incomplete ? { all, names } : { all: false, names: [] };
     const write: Entity[] = [
-      ...(!incomplete || establishes ? [{ type: 'ref-baseline', id: 'tags', data: { at } } satisfies Entity] : []),
+      ...(!known && (!incomplete || establishes) ? [{ type: 'ref-baseline', id: 'tags', data: { at } } satisfies Entity] : []),
       ...(pending || uncertain.all || uncertain.names.length
         ? [{ type: 'ref-baseline', id: 'tags-uncertain', data: { at, ...uncertain } } satisfies Entity]
         : []),
@@ -491,18 +520,8 @@ export function createNormalizer({ store, now = Date.now }: { store: NormalizeSt
         const unlisted = !previous || previous.active === false;
         if (unlisted && tags.holds(name)) continue;
         if (unlisted && tags.announced(name)) events.push(tagEvent(name, 'created', { objectId: item.objectId, ...peeled }));
-        entities.push({
-          type: 'ref',
-          id: name,
-          data: {
-            name,
-            objectId: item.objectId,
-            ...peeled,
-            active: true,
-            lastPushId: previous?.lastPushId,
-            lastPushObservedAt: previous?.lastPushObservedAt,
-          },
-        });
+        const nextEntity = refSnapshotEntity(previous, name, item, true);
+        if (nextEntity) entities.push(nextEntity);
         continue;
       }
       if (state.initialized && (!previous || previous.active === false)) {
@@ -523,17 +542,8 @@ export function createNormalizer({ store, now = Date.now }: { store: NormalizeSt
           ),
         );
       }
-      entities.push({
-        type: 'ref',
-        id: name,
-        data: {
-          name,
-          objectId: item.objectId,
-          active: true,
-          lastPushId: previous?.lastPushId,
-          lastPushObservedAt: previous?.lastPushObservedAt,
-        },
-      });
+      const nextEntity = refSnapshotEntity(previous, name, item, false);
+      if (nextEntity) entities.push(nextEntity);
     }
     // An incomplete snapshot puts away only the tags it is the baseline for and can rule out.
     const putsAway = (name: string) => !incomplete || (name.startsWith('refs/tags/') && !tags.holds(name));

@@ -44,33 +44,45 @@ function ciLink(entry: Entry, validation: boolean, postMerge: boolean, revision 
 
 /** Derive decisions from the pinned history, before text, status, and unread filtering. */
 export function activityHighlights(db: DatabaseSync, hydrate: (row: SqlRow) => ActivityEvent, through: number, repos?: string[]) {
-  const entries = db
-    .prepare(
-      `SELECT e.id,e.seen,e.imported,m.group_key,m.sequence,m.status_id,m.time,m.observed,
-      CASE m.kind WHEN 'push' THEN json_remove(e.data,'$.data.commits','$.data.mergeEvidence.commits','$.data.mergeEvidence.refRanges')
-        ELSE e.data END AS data,
-      CASE WHEN m.kind='push' AND n.data IS NOT NULL
-        THEN json_remove(n.data,'$.mergeEvidence.commits','$.mergeEvidence.refRanges') END AS enrichment,
-      json_extract(r.data,'$.defaultBranch') AS default_ref
-    FROM activity_members m JOIN events e ON e.id=m.event_id JOIN repositories r ON r.id=e.repo_id
-    LEFT JOIN enrichment n ON n.event_id=e.id
-    WHERE m.sequence<=? AND m.kind<>'branch-created'
-      AND (? IS NULL OR e.repo_id IN (SELECT value FROM json_each(?))) ORDER BY m.sequence`,
-    )
-    .all(through, repos ? JSON.stringify(repos) : null, repos ? JSON.stringify(repos) : null)
-    .map(row => {
-      const event = hydrate(row);
-      const branch = String(row.default_ref || 'main');
-      return {
-        event,
-        key: String(row.group_key),
-        sequence: Number(row.sequence),
-        status: String(row.status_id),
-        time: Number(row.time),
-        observed: Number(row.observed),
-        defaultRef: branch.startsWith('refs/heads/') ? branch : `refs/heads/${branch}`,
-      };
-    });
+  const singleRepo = repos?.length === 1 ? repos[0] : undefined;
+  const dataExpr = `CASE WHEN m.kind='push' AND (instr(e.data,'"commits":[{')>0 OR instr(e.data,'"mergeEvidence"')>0)
+    THEN json_remove(e.data,'$.data.commits','$.data.mergeEvidence.commits','$.data.mergeEvidence.refRanges')
+    ELSE e.data END AS data`;
+  const enrichExpr = `CASE WHEN m.kind='push' AND n.data IS NOT NULL
+    THEN json_remove(n.data,'$.mergeEvidence.commits','$.mergeEvidence.refRanges') END AS enrichment`;
+  const rows = singleRepo
+    ? db
+        .prepare(
+          `SELECT e.id,e.seen,e.imported,m.group_key,m.sequence,m.status_id,m.time,m.observed,${dataExpr},${enrichExpr},
+            json_extract(r.data,'$.defaultBranch') AS default_ref
+          FROM events e JOIN activity_members m ON m.event_id=e.id JOIN repositories r ON r.id=e.repo_id
+          LEFT JOIN enrichment n ON n.event_id=e.id
+          WHERE e.repo_id=? AND m.sequence<=? AND m.kind<>'branch-created' ORDER BY m.sequence`,
+        )
+        .all(singleRepo, through)
+    : db
+        .prepare(
+          `SELECT e.id,e.seen,e.imported,m.group_key,m.sequence,m.status_id,m.time,m.observed,${dataExpr},${enrichExpr},
+            json_extract(r.data,'$.defaultBranch') AS default_ref
+          FROM activity_members m JOIN events e ON e.id=m.event_id JOIN repositories r ON r.id=e.repo_id
+          LEFT JOIN enrichment n ON n.event_id=e.id
+          WHERE m.sequence<=? AND m.kind<>'branch-created'
+            AND (? IS NULL OR e.repo_id IN (SELECT value FROM json_each(?))) ORDER BY m.sequence`,
+        )
+        .all(through, repos ? JSON.stringify(repos) : null, repos ? JSON.stringify(repos) : null);
+  const entries = rows.map(row => {
+    const event = hydrate(row);
+    const branch = String(row.default_ref || 'main');
+    return {
+      event,
+      key: String(row.group_key),
+      sequence: Number(row.sequence),
+      status: String(row.status_id),
+      time: Number(row.time),
+      observed: Number(row.observed),
+      defaultRef: branch.startsWith('refs/heads/') ? branch : `refs/heads/${branch}`,
+    };
+  });
   // A push records an annotated tag's object, while its CI tests the commit it peels to. The ref cache holds that commit
   // for the exact object, as attachTaggedCommits in activity-query.ts uses it.
   let readRef: ReturnType<DatabaseSync['prepare']> | undefined;

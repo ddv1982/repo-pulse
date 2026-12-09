@@ -105,6 +105,7 @@ export function stateRoutes({
         store.setSetting('refreshResumedAt', Date.now());
       }
       store.setSetting('refreshEnabled', body.refreshEnabled);
+      if (body.refreshEnabled) sync.wake?.();
       return { ok: true };
     },
     'POST /api/demo/event': () => {
