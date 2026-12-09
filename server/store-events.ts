@@ -21,7 +21,7 @@ const stamp = (value: string | number) => {
  * Event rows and their index: inserting, the activity membership and labels each row is listed and searched by, the
  * enrichment overlay, and acknowledgement. None of these writes opens a transaction; the facade owns them.
  */
-export function createStoreEvents({ db, q }: StoreDb, state: Pick<StoreState, 'requireRepo' | 'bumpActivity' | 'bumpCiSeen'>) {
+export function createStoreEvents({ db, q }: StoreDb, state: Pick<StoreState, 'requireRepo' | 'bumpActivity' | 'bumpSeen' | 'bumpCiSeen'>) {
   const { requireRepo, bumpActivity } = state;
   /**
    * The boundary for event rows: `enrichment` is the JSON overlay column joined from the enrichment table.
@@ -129,7 +129,7 @@ export function createStoreEvents({ db, q }: StoreDb, state: Pick<StoreState, 'r
     const statement = q('UPDATE events SET seen=? WHERE id=? AND imported=0 AND seen<>?');
     const changedIds = ids.filter(id => statement.run(value, id, value).changes);
     if (changedIds.length) {
-      bumpActivity();
+      state.bumpSeen();
       state.bumpCiSeen();
     }
     return changedIds;

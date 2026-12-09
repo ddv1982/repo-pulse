@@ -1003,3 +1003,21 @@ test('a history import page makes only stream reads and queues no merge work', a
   assert.doesNotThrow(() => store.listJobs());
   store.close();
 });
+
+test('an unexpected read failure shows the generic stream error and logs its stack locally', async t => {
+  const { sync, store } = setup({
+    async read() {
+      throw new TypeError('Cannot read properties of undefined');
+    },
+  });
+  const log = t.mock.method(console, 'error', () => {});
+  await sync.tick();
+  const pushes = present(store.getStreams().find(state => state.stream === 'pushes'));
+  assert.deepEqual(pushes.error, { code: 'SYNC_FAILED', message: 'Could not refresh this Azure activity stream.' });
+  const lines = log.mock.calls.map(call => call.arguments.join(' '));
+  assert.ok(
+    lines.some(line => /^Sync failed: \w+: TypeError: Cannot read properties[\s\S]*sync-scheduler\.test\.ts/.test(line)),
+    lines.join('\n'),
+  );
+  store.close();
+});

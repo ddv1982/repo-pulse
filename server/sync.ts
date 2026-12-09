@@ -21,7 +21,7 @@ import type {
 } from '../src/contract.ts';
 import type { WatchedRepo, SyncBatch } from './normalize.ts';
 import type { AppSettingKey, Entity, EntityData, EntityType, Settings } from './store-records.ts';
-import { notFound } from './errors.ts';
+import { isAppError, logUnexpected, notFound } from './errors.ts';
 
 type UnreadableLookups = StreamState['unreadableLookups'];
 /** A stream while a read is in flight: the window and the refresh generation it answers are fixed. */
@@ -336,6 +336,7 @@ export function createSync({
         if (!ran) continue;
       } catch (error) {
         counters.errors++;
+        if (!isAppError(error) && !(isRecord(error) && error.code)) logUnexpected(`Background ${kind} failed`, error);
         backgroundProblems[kind] = isCorruptRow(error)
           ? error.message
           : kind === 'history'
@@ -505,6 +506,8 @@ export function createSync({
       if (watchOf(repo.id) !== watch || !store.listRepos().some(entry => entry.id === repo.id)) return;
       // A refresh requested while this read was in flight is not answered by its failure.
       const latest = store.getStreams().find(entry => entry.repoId === repo.id && entry.stream === state.stream) || state;
+      // Provider errors with a code are expected answers from Azure; anything else is a fault worth a trace.
+      if (!isRecord(error) || !error.code) logUnexpected(`Sync failed: ${state.stream}`, error);
       store.saveStream(failPage(working, latest, now(), error, intervalMs));
       if ((requested.get(key)?.generation ?? 0) <= working.windowGeneration) requested.delete(key);
       counters.errors++;
@@ -544,8 +547,9 @@ export function createSync({
       () => {
         tick()
           .then(schedule)
-          .catch(() => {
+          .catch((error: unknown) => {
             counters.errors++;
+            logUnexpected('Sync turn failed', error);
             schedule();
           });
       },

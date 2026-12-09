@@ -9,7 +9,7 @@ import { createSync } from './sync.ts';
 import { createNormalizer } from './normalize.ts';
 import { createAzureCli, defaultExecutor } from './azure-cli.ts';
 import { createRestReader, useSystemNetworkSettings } from './azure-rest.ts';
-import { createAzureClient } from './azure-client.ts';
+import { createAzureClient, type AzureProvider } from './azure-client.ts';
 import { discoverRepositories } from './repositories.ts';
 import { seedDemo, demoProvider, demoSync, NOT_IN_DEMO } from './demo.ts';
 import { notFound, notInDemo } from './errors.ts';
@@ -164,23 +164,7 @@ async function startLocked(
   let historyImporter: ReturnType<typeof createHistoryImporter> | undefined;
   const rewriteCheck = azure && createRewriteCheck({ store, provider: azure });
   const forkCheck = azure && createForkOriginCheck({ store, provider: azure });
-  const defaultBranchLookups = new Set<string>();
-  async function loadMissingDefaultBranch() {
-    const repo = store
-      .listRepos()
-      .find(entry => !entry.disabled && entry.defaultBranch === undefined && !defaultBranchLookups.has(entry.id));
-    if (!azure || !repo) return false;
-    defaultBranchLookups.add(repo.id);
-    try {
-      const resolved = await azure.resolveRepository({ ...repo, project: repo.projectId || repo.project, repoName: repo.azureId });
-      const current = store.listRepos().find(entry => entry.id === repo.id);
-      if (resolved.id === repo.id && current && current.defaultBranch === undefined)
-        store.saveRepo({ ...current, defaultBranch: resolved.defaultBranch });
-    } catch {
-      // Optional metadata. Leave an unsuccessful lookup eligible the next time the app starts.
-    }
-    return true;
-  }
+  const loadDefaultBranch = createDefaultBranchCheck(store, azure || undefined);
   // Sync and history import turn Azure records into events through the same normalizer.
   const normalizer = createNormalizer({ store });
   const liveSync =
@@ -193,7 +177,7 @@ async function startLocked(
       // Assigned below, before sync.start() can schedule any work.
       // Fork origin checks share the automatic-check turn and run when no rewrite check is due.
       background: {
-        rewrite: async () => (await rewriteCheck?.tick()) || (await forkCheck?.tick()) || loadMissingDefaultBranch(),
+        rewrite: async () => (await rewriteCheck?.tick()) || (await forkCheck?.tick()) || loadDefaultBranch(),
         history: () => historyImporter?.tick(),
       },
     });
@@ -270,4 +254,29 @@ async function secureDataDir(dataDir: string) {
   const info = await stat(dataDir);
   if (info.uid !== process.getuid()) throw new Error(`${dataDir} belongs to another account. Choose a data directory you own.`);
   if (info.mode & 0o077) await chmod(dataDir, 0o700);
+}
+
+/**
+ * Resolves each watched repository's default branch once per app start, one repository per background turn, so a
+ * default changed in Azure reaches Highlights after the next start.
+ */
+export function createDefaultBranchCheck(
+  store: Pick<Store, 'listRepos' | 'saveRepo'>,
+  azure: Pick<AzureProvider, 'resolveRepository'> | undefined,
+) {
+  const defaultBranchLookups = new Set<string>();
+  return async function loadDefaultBranch() {
+    const repo = store.listRepos().find(entry => !entry.disabled && !defaultBranchLookups.has(entry.id));
+    if (!azure || !repo) return false;
+    defaultBranchLookups.add(repo.id);
+    try {
+      const resolved = await azure.resolveRepository({ ...repo, project: repo.projectId || repo.project, repoName: repo.azureId });
+      const current = store.listRepos().find(entry => entry.id === repo.id);
+      if (resolved.id === repo.id && current && current.defaultBranch !== resolved.defaultBranch)
+        store.saveRepo({ ...current, defaultBranch: resolved.defaultBranch });
+    } catch {
+      // Optional metadata. An unsuccessful lookup is tried again the next time the app starts.
+    }
+    return true;
+  };
 }

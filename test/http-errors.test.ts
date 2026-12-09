@@ -45,9 +45,14 @@ test('an unexpected error that carries a code is a 500 with the generic message,
       throw Object.assign(new Error('EACCES: permission denied, scandir /home/someone/private'), { code: 'EACCES' });
     },
   });
+  const logged = t.mock.method(console, 'error', () => {});
   const response = await post('/api/discover', { path: '/home/someone' });
   assert.equal(response.status, 500);
   assert.equal((await response.json()).message, GENERIC);
+  // The browser gets the generic text; the local log keeps what is needed to find the cause.
+  const line = logged.mock.calls.map(call => call.arguments.join(' ')).join('\n');
+  assert.match(line, /EACCES: permission denied/);
+  assert.match(line, /http-errors\.test\.ts/);
 });
 
 test('a repository URL with credentials in it is a bad request', async t => {

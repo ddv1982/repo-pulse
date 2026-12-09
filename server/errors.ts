@@ -35,3 +35,11 @@ export const notFound = (message: string, code?: string) => new AppError('not-fo
 export const conflict = (message: string, code?: string) => new AppError('conflict', message, code);
 /** The one refusal for anything demo mode cannot do, with what the reader should know instead. */
 export const notInDemo = (message: string) => new AppError('forbidden', message, 'NOT_IN_DEMO');
+
+/**
+ * Writes an unexpected failure to the local terminal with its stack, so it can be traced. Browser answers keep the
+ * generic text; the Azure token never reaches an error (see azure-rest.ts), so a stack carries none.
+ */
+export function logUnexpected(context: string, error: unknown) {
+  console.error(`${context}:`, error instanceof Error ? (error.stack ?? `${error.name}: ${error.message}`) : String(error));
+}

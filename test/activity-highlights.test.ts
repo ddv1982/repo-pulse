@@ -844,3 +844,14 @@ test('a tag replaced by another tag object at the same commit drops the link on 
   assert.equal(store.queryActivity().items.find(item => item.id === '51')?.ciHost, undefined);
   store.close();
 });
+
+test('marking a row seen keeps a filtered Highlights cursor valid', () => {
+  const store = createStore(':memory:', { highlights: true });
+  store.saveRepo(repo);
+  store.insertEvents([push('first', 1, main, 'c'.repeat(40)), push('second', 2, main, 'd'.repeat(40))]);
+  const page = store.queryActivity({ limit: 1, activityFilter: 'push' });
+  assert.deepEqual(ids(page.items), ['second']);
+  store.acknowledge(['second']);
+  assert.deepEqual(ids(store.queryActivity({ limit: 1, activityFilter: 'push', cursor: page.nextCursor ?? undefined }).items), ['first']);
+  store.close();
+});

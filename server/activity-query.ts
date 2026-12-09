@@ -501,6 +501,7 @@ export function createActivityQuery(
   hydrate: (row: SqlRow) => ActivityEvent,
   requireRepo: (repoId: string) => unknown,
   activityRevision: () => string,
+  contentRevision: () => string,
   seenRevision: () => string,
   highlightsOnly: boolean,
 ) {
@@ -538,7 +539,7 @@ export function createActivityQuery(
   let cachedRevision: string | undefined;
   function readHighlights(through: number, selected: string[] | undefined) {
     if (!highlightsOnly) return;
-    const revision = activityRevision();
+    const revision = contentRevision();
     if (cachedRevision !== revision) {
       cachedRevision = revision;
       highlightCache.clear();
@@ -565,7 +566,7 @@ export function createActivityQuery(
       const stamp = createHash('sha256')
         .update(JSON.stringify([[...highlights.keys()], [...(folds?.values() ?? [])]]))
         .digest('base64url');
-      return `highlights:${stamp}:${view === 'new' ? seenRevision() : ''}:${filtered || activityFilter ? activityRevision() : ''}`;
+      return `highlights:${stamp}:${view === 'new' ? seenRevision() : ''}:${filtered || activityFilter ? contentRevision() : ''}`;
     }
     if (filtered) return `2:${activityRevision()}`;
     if (foldCi) return `ci:${seenRevision()}`;
