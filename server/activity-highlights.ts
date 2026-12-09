@@ -401,7 +401,11 @@ function projectCi(
     const history = pullRequests.get(pr) ?? [];
     const evidence = validationRevision(entry, history, commit);
     const latest = history.findLast(item => !item.event.imported) ?? history.at(-1);
-    const head = firstQueued.get(landingKey(event.repoId, event.data?.sourceBranch, latest?.event.data?.[commit]));
+    // Only a pull request trigger checks out the merge ref as it stands, so only its queue time dates the preview.
+    const head =
+      !validation || event.data?.reason === 'pullRequest'
+        ? firstQueued.get(landingKey(event.repoId, event.data?.sourceBranch, latest?.event.data?.[commit]))
+        : undefined;
     const link = validationLink(entry, latest, evidence, commit, head);
     const current = latest?.event.data?.status === 'active' && evidence.revision >= 0 && !link.stale && !link.revisionUnverified;
     // A branch run counts only for the PR's current source commit; others stay in the PR's CI history.

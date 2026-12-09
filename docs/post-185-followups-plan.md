@@ -37,6 +37,7 @@ validation run with no run on the newer preview) has no such evidence and correc
 - [x] Guard test: a validation run queued after the current preview's first run, or with no run on the current
       preview, stays not stale
 - [x] Guard test: a manually queued run of the current preview does not date it
+- [x] Guard test (from review): a manually queued earlier validation run is not dated either, since it can pin any commit
 - [x] Implement: `firstQueuedCommits` also records `pullRequest` runs of `refs/pull/` refs; `projectCi` looks up the
       latest `previewCommit` for validation runs
 - [x] Existing tests pass; the two PR #185 guard cases that pinned validation runs to the old rule are replaced by the

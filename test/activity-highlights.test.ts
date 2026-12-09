@@ -973,6 +973,8 @@ test('an unrecorded validation run stays unverified without an earlier queue tim
     ['manual current preview run', [run('2', 3, 1, 'failed', 'p2', pullCi), run('3', 4, 1, 'succeeded', 'p3', { reason: 'manual' })]],
     // Without its own SHA the run may have tested the current preview after the target branch moved.
     ['no SHA', [run('2', 3, 1, 'failed', '', pullCi), run('3', 4, 1, 'succeeded', 'p3', pullCi)]],
+    // A manual run can pin any commit, so its queue time says nothing about where the merge ref pointed.
+    ['manual earlier run', [run('2', 3, 1, 'failed', 'p2', { reason: 'manual' }), run('3', 4, 1, 'succeeded', 'p3', pullCi)]],
   ];
   for (const [label, runs] of cases) {
     const store = createStore();
