@@ -126,7 +126,12 @@ export async function resolveAzCommand({
       return {
         file: win32.join(scripts, 'python.exe'),
         prefix: ['-m', 'azure.cli'],
-        env: { AZ_INSTALLER: 'PIP', PYTHONPATH: [win32.join(scripts, 'src'), env.PYTHONPATH].filter(Boolean).join(';') },
+        env: {
+          AZ_INSTALLER: 'PIP',
+          PYTHONPATH: [win32.join(scripts, 'src'), env.PYTHONPATH].filter(Boolean).join(';'),
+          // Read where the app started, as other launchers and the account-switch watcher read it, not from Scripts.
+          ...(env.AZURE_CONFIG_DIR ? { AZURE_CONFIG_DIR: win32.resolve(env.AZURE_CONFIG_DIR) } : {}),
+        },
         // python -m puts the working directory on sys.path; run from the venv instead of wherever the app started.
         cwd: scripts,
       };

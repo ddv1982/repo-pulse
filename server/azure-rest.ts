@@ -1,7 +1,7 @@
 import { setGlobalProxyFromEnv } from 'node:http';
 import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import tls from 'node:tls';
 import { classifyCliError, cliError, failure, type FailureCode } from './azure-cli.ts';
 import { InvalidRoute, readUrl, type AzureRead } from './azure-reads.ts';
@@ -103,7 +103,8 @@ async function readJsonBody(response: Response, maxBytes: number) {
  * CLI keeps it in `AZURE_CONFIG_DIR`, else `.azure` in the home folder; the app starts `az` with its own environment.
  */
 export function azureProfileStamp(env: NodeJS.ProcessEnv = process.env, home = homedir()) {
-  const path = join(env.AZURE_CONFIG_DIR || join(home, '.azure'), 'azureProfile.json');
+  // Resolved once, against where the app started, which is also where `az` resolves a relative config folder.
+  const path = resolve(env.AZURE_CONFIG_DIR || join(home, '.azure'), 'azureProfile.json');
   return () => {
     try {
       const stat = statSync(path, { throwIfNoEntry: false });

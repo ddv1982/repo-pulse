@@ -49,6 +49,8 @@ account.
 - [x] `server/runtime.ts` passes a stamp read from `azureProfile.json` in `AZURE_CONFIG_DIR` or the home `.azure`
       folder, on Windows too (`%USERPROFILE%\.azure`)
 - [x] Guard test: an unreadable or missing profile file keeps today's behaviour
+- [x] From review: a relative `AZURE_CONFIG_DIR` resolves against where the app started, both for the watcher and for
+      the Windows pip launcher (which runs `az` from its `Scripts` folder), so both read the same profile
 - [x] Demo mode and the test fixtures are unaffected (demo mode builds no REST reader; tests pass no stamp)
 
 ## Phase 3: live check

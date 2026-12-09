@@ -219,6 +219,14 @@ test('Windows runs the interpreter each official az launcher calls, never throug
   });
   assert(win32.isAbsolute(relative.cwd ?? ''));
   assert.equal(relative.file, win32.join(relative.cwd ?? '', 'python.exe'));
+  // The pip launcher runs from its Scripts folder, so a relative config folder is resolved where the app started, as
+  // the other launchers and the account-switch watcher read it.
+  const configured = await resolveAzCommand({
+    platform: 'win32',
+    env: { PATH: 'C:\\venv\\Scripts', AZURE_CONFIG_DIR: 'profiles' },
+    exists: on('C:\\venv\\Scripts\\az.bat', 'C:\\venv\\Scripts\\python.exe'),
+  });
+  assert.equal(configured.env.AZURE_CONFIG_DIR, win32.resolve('profiles'));
   assert.deepEqual(await resolveAzCommand({ platform: 'win32', env: { PATH: 'C:\\tools' }, exists: on('C:\\tools\\az.exe') }), {
     file: 'C:\\tools\\az.exe',
     prefix: [],
