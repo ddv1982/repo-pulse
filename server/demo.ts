@@ -278,13 +278,23 @@ export function addDemoEvent(store: Store): ActivityEvent {
   const event: ActivityEvent = {
     id: `demo-incoming-${counter}`,
     repoId: 'demo-orders',
-    kind: 'branch-created',
-    title: `hotfix/demo-${counter}`,
-    branch: `hotfix/demo-${counter}`,
+    kind: 'push',
+    title: `Hotfix ${counter} pushed to main`,
+    branch: 'main',
     actor: 'Redacted 4',
     time: ago(0),
     observedAt: ago(0),
-    summary: 'A new remote branch was added. This fictional event makes no Azure calls.',
+    summary: 'A hotfix was pushed to the default branch. This fictional event makes no Azure calls.',
+    // Highlights lists pushes that move the default branch.
+    data: {
+      refUpdates: [
+        {
+          name: 'refs/heads/main',
+          oldObjectId: counter.toString(16).padStart(40, '0'),
+          newObjectId: (counter + 1).toString(16).padStart(40, 'f'),
+        },
+      ],
+    },
     seen: false,
     imported: false,
     url: orders.webUrl,

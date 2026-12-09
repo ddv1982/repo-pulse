@@ -217,8 +217,8 @@ test('a queue paused by Azure throttling shows in diagnostics and makes the othe
   for (const [, status] of others) assert.equal(status.reason, 'Azure DevOps asked us to slow down');
 });
 
-test('acknowledges exact shown IDs; a concurrently incoming demo branch stays unseen', async t => {
-  const { mutate, url, store } = await fixture(t);
+test('acknowledges exact shown IDs; a concurrently incoming demo hotfix shows and stays unseen', async t => {
+  const { mutate, url } = await fixture(t);
   const events = async () => {
     const page: ActivityResponse = await (await fetch(url + '/api/activity')).json();
     return page.items.flatMap(item => item.events);
@@ -228,9 +228,8 @@ test('acknowledges exact shown IDs; a concurrently incoming demo branch stays un
   assert.equal((await mutate('/api/ack', { ids: shown })).status, 200);
   const after = await events();
   assert.ok(after.filter(event => shown.includes(event.id)).every(event => event.seen));
-  // A new branch is never a Highlights row, so the incoming event is read from the store.
-  assert.equal(present(store.getEvent(incoming.id)).seen, false);
-  assert.ok(after.some(event => event.repoId === 'demo-orders' && !event.seen));
+  // The demo button must add something Activity lists.
+  assert.equal(after.find(event => event.id === incoming.id)?.seen, false);
   assert.equal((await mutate('/api/ack', { ids: shown, seen: false })).status, 200);
   const undo = await events();
   assert.ok(undo.filter(event => shown.includes(event.id)).every(event => !event.seen));
