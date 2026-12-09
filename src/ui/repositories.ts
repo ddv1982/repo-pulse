@@ -10,7 +10,7 @@ import type { CheckoutSnapshot } from './checkout.ts';
 import type { HistoryImportJob } from './history-import.ts';
 import { action } from './actions.ts';
 
-type RepositoriesView = Pick<import('./connection.ts').ConnectionState, 'local'>;
+type RepositoriesView = Pick<import('./connection.ts').ConnectionState, 'local'> & { pending?: string | null };
 
 export function renderRepositories(
   state: PageState,
@@ -27,7 +27,7 @@ export function renderRepositories(
       <summary ${action('toggle-group')} class="btn sm" id="add-repositories" aria-label="Add repositories">Add repositories</summary>
       <div class="card repo-add-body">
         <div id="repository-picker" class="card-pad" data-owned></div>
-        <div id="connection-status" class="card-pad">${connectionResult(ui.connection?.local ?? undefined)}</div>
+        <div id="connection-status" class="card-pad">${connectionResult(ui.connection?.local ?? undefined, { demo: state.demo, checking: (ui.connection?.pending ?? null) !== null })}</div>
       </div>
     </details>
     </div>

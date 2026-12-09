@@ -12,23 +12,25 @@ export type ConnectionState = {
 };
 type ConnectionPage = Pick<import('./refresh.ts').PageState, 'demo' | 'streams'>;
 
-export function connectionResult(connection: ConnectionStatus | undefined) {
+export function connectionResult(connection: ConnectionStatus | undefined, { demo = false, checking = false } = {}) {
+  if (demo)
+    return html`<p class="help" role="status">Demo mode: Azure CLI is not used, and repositories cannot be added. Start live mode to add your own.</p>`;
   if (!connection) return html`<p class="help" role="status">Detecting your existing Azure CLI configuration…</p>`;
   return html`<div class="connection-summary"><span class="${connection.available ? 'status-good' : 'status-bad'}" role="status">
-    ${connection.available ? 'Using existing Azure CLI' : 'Azure CLI needs attention'}</span>
+    ${checking ? 'Checking Azure CLI…' : connection.available ? 'Using existing Azure CLI' : 'Azure CLI needs attention'}</span>
     ${connection.account?.name ? html`<span class="help" title="Azure CLI account context">${connection.account.name}</span>` : emptyHtml}
-    <button class="ghost sm" type="button" id="check-picker-connection" ${action('check-connection')}>Check again</button></div>
+    <button class="ghost sm" type="button" id="check-picker-connection" ${action('check-connection')} ${checking ? html`aria-disabled="true"` : emptyHtml}>Check again</button></div>
     ${connection.available ? emptyHtml : html`<p class="help">${connection.message}</p>`}`;
 }
 
 /**
  * The CLI check under the Repositories picker, rendered again when a check answers. Focus stays on its button.
  */
-export function renderConnectionStatus(connection: ConnectionState) {
+export function renderConnectionStatus(connection: ConnectionState, demo = false) {
   const status = document.querySelector('#connection-status');
   if (!status) return;
   const focused = status.contains(document.activeElement);
-  setHtml(status, connectionResult(connection.local ?? undefined));
+  setHtml(status, connectionResult(connection.local ?? undefined, { demo, checking: connection.pending !== null }));
   if (focused) status.querySelector('button')?.focus({ preventScroll: true });
 }
 

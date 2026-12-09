@@ -61,7 +61,8 @@ const folder: FoldersResponse = {
 const checkoutRows = (page: Page) =>
   page.locator('#checkout-options [role="option"]').evaluateAll(rows =>
     rows.map(row => {
-      const [path, context] = row.querySelectorAll('small');
+      // The path and, when the list spans several projects or organizations, the context share one line.
+      const path = row.querySelector('small');
       // This runs in the browser, where the test's present() is not available.
       if (!path) throw new Error('A checkout row has no path.');
       return {
@@ -69,7 +70,6 @@ const checkoutRows = (page: Page) =>
         name: row.querySelector('b')?.textContent,
         pathTitle: path.getAttribute('title'),
         path: path.textContent,
-        context: context?.textContent,
         remote: row.querySelector('.picker-badges .chip')?.textContent,
       };
     }),
@@ -79,8 +79,7 @@ const checkoutRow = (checkout: { localPath: string }, item: DiscoveredRemote, pa
   title: `${checkout.localPath} · ${item.project} · ${item.organization}`,
   name: item.repoName,
   pathTitle: checkout.localPath,
-  path,
-  context: `${item.project} · ${item.organization.replace('https://dev.azure.com/', '')}`,
+  path: `${path} · ${item.project} · ${item.organization.replace('https://dev.azure.com/', '')}`,
   remote: item.name,
 });
 

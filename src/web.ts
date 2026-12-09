@@ -43,7 +43,7 @@ const connection = createConnectionController({
   render() {
     view.renderHeader(refresh.state, ui);
     if (ui.route === 'settings') renderPage();
-    renderConnectionStatus(connection.state);
+    renderConnectionStatus(connection.state, refresh.state.demo);
   },
 });
 const ui = createBrowserUi(connection.state, groups.open);

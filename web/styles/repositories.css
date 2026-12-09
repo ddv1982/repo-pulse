@@ -19,7 +19,13 @@
   cursor: pointer;
 }
 .repo-add-body {
+  display: flex;
+  flex-direction: column;
   margin-bottom: var(--space-3);
+}
+/* A CLI problem blocks adding, so it shows before the picker. */
+.repo-add-body > #connection-status:has(.status-bad) {
+  order: -1;
 }
 .repo-add > summary::before {
   content: '+';
@@ -332,7 +338,7 @@
   list-style: none;
   padding: var(--space-1);
   margin: 0;
-  max-height: min(320px, 50vh);
+  max-height: min(480px, 60vh);
   overflow-y: auto;
 }
 .picker-option {
@@ -344,6 +350,9 @@
   min-height: var(--option-row-height-two-line);
   border-radius: var(--row-radius);
   cursor: pointer;
+}
+.picker-option:not([aria-disabled='true']):hover {
+  background: var(--accent);
 }
 .picker-option.active {
   background: var(--accent);
