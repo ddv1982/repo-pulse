@@ -161,7 +161,7 @@ export function createCheckoutStatus({
     return undefined;
   }
 
-  const commandCache = new Map<string, { configFiles: string[]; statFiles: string[]; stamp: string; keys: string[] }>();
+  const commandCache = new Map<string, { gitDirs: string; configFiles: string[]; statFiles: string[]; stamp: string; keys: string[] }>();
 
   async function commandStamp(configFiles: string[], statFiles: string[]) {
     const hash = createHash('sha256');
@@ -189,22 +189,26 @@ export function createCheckoutStatus({
   /** Config keys the checkout or one of its submodules sets itself that would make Git run a command. */
   async function configuredCommands(path: string) {
     const realRoot = await realpath(path);
+    // Nothing in this scan needs the network; no transport may run while the config is still untrusted.
+    const offline = { GIT_ALLOW_PROTOCOL: '' };
+    const gitDirsOf = (folder: string) =>
+      run(folder, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'], { guard: offline });
     const cached = commandCache.get(realRoot);
-    if (cached) {
+    // A .git file can be pointed at another Git directory, so the cached scan only holds for the same one.
+    if (cached && (await gitDirsOf(path)) === cached.gitDirs) {
       const current = await commandStamp(cached.configFiles, cached.statFiles);
       if (current !== null && current === cached.stamp) return cached.keys;
     }
     const keys = new Set<string>();
-    // Nothing in this scan needs the network; no transport may run while the config is still untrusted.
-    const offline = { GIT_ALLOW_PROTOCOL: '' };
+    let rootGitDirs: string | undefined;
     const visited = new Set<string>();
     const configFiles: string[] = [];
     const statFiles: string[] = [];
     const visit = async (folder: string) => {
       visited.add(await realpath(folder));
-      const dirs = (await run(folder, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'], { guard: offline }))
-        .trimEnd()
-        .split('\n');
+      const gitDirs = await gitDirsOf(folder);
+      rootGitDirs ??= gitDirs;
+      const dirs = gitDirs.trimEnd().split('\n');
       const [gitDir, commonDir] = dirs;
       if (commonDir) configFiles.push(resolve(commonDir, 'config'));
       if (gitDir) {
@@ -243,11 +247,11 @@ export function createCheckoutStatus({
     };
     await visit(path);
     const result = [...keys];
-    if (configFiles.length && statFiles.length) {
+    if (rootGitDirs !== undefined && configFiles.length && statFiles.length) {
       const stamp = await commandStamp(configFiles, statFiles);
       if (stamp !== null) {
         if (commandCache.size >= 64) commandCache.delete(commandCache.keys().next().value ?? '');
-        commandCache.set(realRoot, { configFiles, statFiles, stamp, keys: result });
+        commandCache.set(realRoot, { gitDirs: rootGitDirs, configFiles, statFiles, stamp, keys: result });
       }
     }
     return result;

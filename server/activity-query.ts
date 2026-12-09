@@ -540,7 +540,8 @@ export function createActivityQuery(
     const stamp =
       stamps[slot] ??
       (stamps[slot] = createHash('sha256')
-        .update(JSON.stringify([[...highlights.keys()], [...(folds?.values() ?? [])]]))
+        // Sorted: the latest and historical projections insert the same highlights in different orders.
+        .update(JSON.stringify([[...highlights.keys()].sort(), [...(folds?.values() ?? [])].map(fold => JSON.stringify(fold)).sort()]))
         .digest('base64url'));
     // Read state never moves a group in the order, so marking rows seen keeps the cursor of every view valid.
     return `highlights:${stamp}:${filtered || activityFilter ? contentRevision() : ''}`;

@@ -569,4 +569,15 @@ test('checkout status scans local config and index once per reading and caches u
   assert.equal((await checkoutGit.status(repo, { fresh: true })).state, 'current');
   git(local, 'config', '--worktree', 'core.sshCommand', 'echo blocked');
   assert.equal((await checkoutGit.status(repo, { fresh: true })).state, 'unavailable');
+  git(local, 'config', '--worktree', '--unset', 'core.sshCommand');
+  // A .git file pointed at another Git directory is scanned again, even though the first one did not change.
+  const first = `${local}-git-a`;
+  const second = `${local}-git-b`;
+  renameSync(join(local, '.git'), first);
+  writeFileSync(join(local, '.git'), `gitdir: ${first}\n`);
+  assert.equal((await checkoutGit.status(repo, { fresh: true })).state, 'current');
+  execFileSync('cp', ['-R', first, second]);
+  git(local, 'config', '--file', join(second, 'config'), 'core.sshCommand', 'echo blocked');
+  writeFileSync(join(local, '.git'), `gitdir: ${second}\n`);
+  assert.equal((await checkoutGit.status(repo, { fresh: true })).state, 'unavailable');
 });
