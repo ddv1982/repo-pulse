@@ -20,7 +20,8 @@ export function openStoreDb(path: string): StoreDb {
   const db = new DatabaseSync(path);
   if (path !== ':memory:') chmodSync(path, 0o600);
   // Another process reading or writing the file, such as a probe script, makes a write wait briefly instead of failing.
-  db.exec('PRAGMA busy_timeout = 5000');
+  db.exec('PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000;');
+  if (path !== ':memory:') db.exec('PRAGMA mmap_size = 67108864;');
   const statements: Map<string, StatementSync> = new Map();
   const q = (sql: string) => {
     let statement = statements.get(sql);

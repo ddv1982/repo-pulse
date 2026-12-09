@@ -50,7 +50,18 @@ const ui = createBrowserUi(connection.state, groups.open);
 const menus = createMenuManager(ui);
 const savedFilterMenus = createSavedFilterMenus(menus);
 const navigation = createNavigation({ ui, captureGroups: groups.snapshot, activityCapacity: () => refresh.capacity() });
-let lastRendered: { metadata?: string; activity?: PageState['activity']; detail?: PageState['detail']; day?: string } = {};
+let lastRendered: {
+  headerMeta?: string;
+  pageMeta?: string;
+  activity?: PageState['activity'];
+  detail?: PageState['detail'];
+  day?: string;
+} = {};
+// Poll checkouts on every second 5-second tick (~10s), avoiding timer jitter skipping an extra cycle.
+const CHECKOUT_POLL_MS = 9_500;
+let lastCheckoutPollAt = 0;
+let checkoutDue = true;
+let lastCheckoutActivityRev = '';
 const refresh = createRefreshController({
   request,
   getView: navigation.view,
@@ -59,7 +70,7 @@ const refresh = createRefreshController({
     if (ui.savedFilterId && !next.savedFilters.some(filter => filter.id === ui.savedFilterId)) ui.savedFilterId = '';
     graph.reconcileSavedFilters(next.savedGraphFilters);
   },
-  onUpdate({ metadata, force }) {
+  onUpdate({ force }) {
     if (!refresh.state.demo) void connection.check();
     const { activity, detail } = refresh.state;
     // The answer can change which repository the graph shows; its history loads before any render, checkout read or
@@ -67,24 +78,48 @@ const refresh = createRefreshController({
     let graphChanged = ui.route === 'graph' && graph.sync();
     // Day headers name today and yesterday, so a new local day renders again even when the server state is the same.
     const day = localDay(Date.now());
-    if (
+    const headerMeta = JSON.stringify([refresh.state.syncStatus.overall, refresh.state.enabledRepos, refresh.state.demo]);
+    const pageMeta = JSON.stringify([
+      refresh.state.allRepos,
+      refresh.state.streams,
+      refresh.state.jobs,
+      refresh.state.activityRevision,
+      refresh.state.savedFilters,
+      refresh.state.savedGraphFilters,
+      refresh.state.settings,
+      refresh.state.syncStatus,
+      refresh.state.demo,
+      ...(ui.route === 'settings' ? [refresh.state.diagnostics] : []),
+    ]);
+    const pageChanged =
       force ||
-      metadata !== lastRendered.metadata ||
+      pageMeta !== lastRendered.pageMeta ||
       activity !== lastRendered.activity ||
       detail !== lastRendered.detail ||
-      day !== lastRendered.day
-    ) {
+      day !== lastRendered.day;
+    const headerChanged = headerMeta !== lastRendered.headerMeta;
+    if (pageChanged) {
       if (refreshTarget(force) === 'full') {
         render();
-        lastRendered = { metadata, activity, detail, day };
+        lastRendered = { headerMeta, pageMeta, activity, detail, day };
         graphChanged = false;
       }
+    } else if (headerChanged) {
+      view.renderHeader(refresh.state, ui);
+      lastRendered = { ...lastRendered, headerMeta };
     }
     if (graphChanged) renderPage();
     feedback.clearNetworkError();
-    void checkoutPanel.refresh();
-    checkoutPanel.readShown();
-    if (ui.route === 'graph') void graph.refresh();
+    const now = Date.now();
+    const revChanged = refresh.state.activityRevision !== lastCheckoutActivityRev;
+    if (force || checkoutDue || revChanged || now - lastCheckoutPollAt >= CHECKOUT_POLL_MS) {
+      checkoutDue = false;
+      lastCheckoutPollAt = now;
+      lastCheckoutActivityRev = refresh.state.activityRevision;
+      void checkoutPanel.refresh();
+      checkoutPanel.readShown();
+      if (ui.route === 'graph') void graph.refresh();
+    }
   },
   onError(error, force) {
     feedback.showError(`Cannot refresh local state: ${error.message} Last loaded events remain visible.`, true);
@@ -254,6 +289,7 @@ listenForSearchKey({
 });
 
 function route() {
+  checkoutDue = true;
   activity.leave();
   // The branch picker belongs to the view that opened it.
   repositories.closeBranchPicker();
@@ -276,10 +312,14 @@ window.addEventListener('hashchange', route);
 // `toggle` does not bubble, so the capture phase sees every disclosure.
 document.addEventListener('toggle', event => groups.follow(event), true);
 window.addEventListener('focus', () => {
+  checkoutDue = true;
   void load();
 });
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) void load();
+  if (!document.hidden) {
+    checkoutDue = true;
+    void load();
+  }
 });
 // A Filters button that widening hid while it had focus. The browser may move focus to the page before the breakpoint
 // change below runs, so the render cannot see that the button had it.

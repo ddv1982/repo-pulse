@@ -69,7 +69,7 @@ export function createForkOriginCheck({
       return { ...job, at: parent, reads: job.reads + 1 };
     }
     // Nothing the base reaches is missing from the candidate's tip, so the candidate already held the base.
-    const page = await provider.droppedCommits(repo, job.base, currentCheck(job).tip);
+    const page = await provider.droppedCommits(repo, job.base, currentCheck(job).tip, 1);
     return answer(job, page.items.length ? 'notOn' : 'on');
   }
 

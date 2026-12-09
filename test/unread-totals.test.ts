@@ -65,3 +65,24 @@ test('pages report the snapshot they were read at, and the unread lookup stops t
     ['late'],
   );
 });
+
+test('a cursor over several repositories stays valid after a later event', () => {
+  const store = createStore();
+  for (const id of ['one', 'two']) store.saveRepo(stub<Repository>({ id, name: id, azureId: id }));
+  const at = (id: string, repoId: string, minute: number) => ({ ...push(id, minute), repoId });
+  // Inserted one, two, one: the projection of the latest rows and of the pinned snapshot list them in different orders.
+  for (const [id, repoId, minute] of [
+    ['p1', 'one', 1],
+    ['p2', 'two', 2],
+    ['p3', 'one', 3],
+  ] as const)
+    store.insertEvents([at(id, repoId, minute)]);
+  const first = store.queryActivity({ limit: 1 });
+  store.insertEvents([at('p4', 'one', 4)]);
+  const rest = store.queryActivity({ cursor: first.nextCursor ?? undefined });
+  assert.deepEqual(
+    [...first.items, ...rest.items].flatMap(item => item.eventIds),
+    ['p3', 'p2', 'p1'],
+  );
+  store.close();
+});

@@ -171,6 +171,7 @@ async function startLocked(
       store,
       provider: azure,
       normalizer,
+      concurrency: 3,
       isForeground: () => Date.now() - lastClientAt < 45_000,
       // Assigned below, before sync.start() can schedule any work.
       // Fork origin checks share the automatic-check turn and run when no rewrite check is due.
@@ -260,7 +261,7 @@ async function secureDataDir(dataDir: string) {
  */
 export function createDefaultBranchCheck(
   store: Pick<Store, 'listRepos' | 'saveRepo'>,
-  azure: Pick<AzureProvider, 'resolveRepository'> | undefined,
+  azure: (Pick<AzureProvider, 'resolveRepository'> & Partial<Pick<AzureProvider, 'repositoryInfo'>>) | undefined,
 ) {
   const defaultBranchLookups = new Set<string>();
   return async function loadDefaultBranch() {
@@ -268,7 +269,9 @@ export function createDefaultBranchCheck(
     if (!azure || !repo) return false;
     defaultBranchLookups.add(repo.id);
     try {
-      const resolved = await azure.resolveRepository({ ...repo, project: repo.projectId || repo.project, repoName: repo.azureId });
+      const resolved = azure.repositoryInfo
+        ? await azure.repositoryInfo(repo)
+        : await azure.resolveRepository({ ...repo, project: repo.projectId || repo.project, repoName: repo.azureId });
       const current = store.listRepos().find(entry => entry.id === repo.id);
       if (resolved.id === repo.id && current && current.defaultBranch !== resolved.defaultBranch)
         store.saveRepo({ ...current, defaultBranch: resolved.defaultBranch });

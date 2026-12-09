@@ -20,8 +20,9 @@ export type Store = ReturnType<typeof createStore>;
 export function createStore(path = ':memory:') {
   const conn = openStoreDb(path);
   const { db, transaction } = conn;
+  let notifySeen: ((changedIds: string[]) => void) | undefined;
   const state = createStoreState(conn);
-  const events = createStoreEvents(conn, state);
+  const events = createStoreEvents(conn, state, changedIds => notifySeen?.(changedIds));
   const links = createStoreLinks(conn, events);
   const queries = createStoreQueries(conn, events, state);
   migrate(conn, { events, links, state });
@@ -42,7 +43,11 @@ export function createStore(path = ':memory:') {
     }
   };
   compact();
-  const queryActivity = createActivityQuery(db, events.hydrate, requireRepo, state.contentRevision);
+  const queryActivity = createActivityQuery(db, events.hydrate, requireRepo, state.contentRevision, {
+    repoContentRevision: state.repoContentRevision,
+    seenRevision: state.seenRevision,
+  });
+  notifySeen = queryActivity.notifySeen;
 
   return {
     activityRevision: state.activityRevision,
@@ -66,7 +71,7 @@ export function createStore(path = ':memory:') {
       transaction(() => {
         state.writeRepo(value);
         if (old?.name !== value.name || old?.defaultBranch !== value.defaultBranch || Boolean(old?.disabled) !== Boolean(value.disabled))
-          bumpActivity();
+          bumpActivity(value.id);
       });
       return value;
     },
@@ -74,7 +79,7 @@ export function createStore(path = ':memory:') {
       requireRepo(id);
       transaction(() => {
         state.deleteRepo(id);
-        bumpActivity();
+        bumpActivity(id);
         state.deleteRepoSettings(id);
       });
     },

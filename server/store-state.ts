@@ -51,11 +51,27 @@ export function createStoreState({ q }: StoreDb) {
   // `activityRevision` tells the browser to read Activity again. `contentRevision` moves only when what rows say or
   // which rows exist changes, so seen state alone keeps the Highlights projection and filtered cursors.
   const contentRevision = () => String(q("SELECT data FROM settings WHERE key='contentRevision'").get()?.data ?? '0');
-  const bumpActivity = () => {
+  let resetGen = 0;
+  let seenGen = 0;
+  const repoRevs = new Map<string, number>();
+  const bumpActivity = (repoIds?: string | Iterable<string>) => {
     bump('activityRevision');
     bump('contentRevision');
+    if (typeof repoIds === 'string') {
+      repoRevs.set(repoIds, (repoRevs.get(repoIds) ?? 0) + 1);
+    } else if (repoIds) {
+      for (const id of repoIds) repoRevs.set(id, (repoRevs.get(id) ?? 0) + 1);
+    } else {
+      resetGen++;
+      repoRevs.clear();
+    }
   };
-  const bumpSeen = () => bump('activityRevision');
+  const repoContentRevision = (repoId: string) => `${resetGen}:${repoRevs.get(repoId) ?? 0}`;
+  const seenRevision = () => seenGen;
+  const bumpSeen = () => {
+    seenGen++;
+    bump('activityRevision');
+  };
 
   function readKey<K extends SettingKey>(key: K): Settings[K] | undefined {
     const row = q('SELECT data FROM settings WHERE key=?').get(key);
@@ -151,7 +167,7 @@ export function createStoreState({ q }: StoreDb) {
       }
       upsert.run(repoId, entity.type, String(entity.id), JSON.stringify(entity.data));
     }
-    if (repeel) bumpActivity();
+    if (repeel) bumpActivity(repoId);
   }
   function getEntity<T extends EntityType>(repoId: string, type: T, id: string | number): EntityData[T] | undefined {
     const row = q('SELECT repo_id,id,data FROM entities WHERE repo_id=? AND type=? AND id=?').get(repoId, type, String(id));
@@ -213,6 +229,8 @@ export function createStoreState({ q }: StoreDb) {
     activityRevision,
     bumpActivity,
     contentRevision,
+    repoContentRevision,
+    seenRevision,
     bumpSeen,
     getSetting,
     setSetting,

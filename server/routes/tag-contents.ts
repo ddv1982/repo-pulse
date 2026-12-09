@@ -130,11 +130,13 @@ export function tagContentsRoutes({ store, provider, demo }: Pick<AppContext, 's
     },
     'GET /api/activity/:id/tag/branch': async ({ params: { id }, query }): Promise<TagBranch> => {
       const { repo, target } = await pinnedTarget(id, query);
-      const current = await provider.resolveRepository({
-        organization: repo.organization,
-        project: repo.projectId || repo.project,
-        repoName: repo.azureId,
-      });
+      const current = provider.repositoryInfo
+        ? await provider.repositoryInfo(repo, { fresh: true })
+        : await provider.resolveRepository({
+            organization: repo.organization,
+            project: repo.projectId || repo.project,
+            repoName: repo.azureId,
+          });
       if (current.azureId.toLowerCase() !== repo.azureId.toLowerCase()) throw conflict('Azure DevOps returned a different repository.');
       const name = current.defaultBranch;
       if (!name) return { unavailable: 'Azure DevOps has no configured default branch.' };

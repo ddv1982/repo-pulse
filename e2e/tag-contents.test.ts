@@ -66,6 +66,10 @@ test('tag detail compares pinned Azure commits and pages changed files independe
         const query = url.searchParams;
         if (read.resource !== 'connectiondata') requests.push(path + url.search);
         if (read.resource === 'connectiondata') return {};
+        if (read.resource === 'repository') {
+          assert.equal(read.route.repositoryId, 'repository');
+          return { id: 'repository', name: 'release', project: { id: 'project', name: 'Demo' }, defaultBranch };
+        }
         if (read.resource === 'annotatedtags') {
           assert.ok(path.endsWith(`/annotatedtags/${originalTag}`));
           await snapshot.opened;

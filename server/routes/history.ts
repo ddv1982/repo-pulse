@@ -35,7 +35,7 @@ function graphScope(query: URLSearchParams) {
 }
 
 /** Imports of older Azure activity, and the local Git history the graph shows. */
-export function historyRoutes({ store, historyImporter, checkoutGit, reset }: AppContext) {
+export function historyRoutes({ store, historyImporter, checkoutGit, sync, reset }: AppContext) {
   return {
     'POST /api/repos/:id/backfill': ({ params: { id }, body }) => {
       if (!historyImporter) throw notInDemo(NOT_IN_DEMO['POST /api/repos/:id/backfill']);
@@ -44,19 +44,20 @@ export function historyRoutes({ store, historyImporter, checkoutGit, reset }: Ap
       if (days !== 30 && days !== 90 && days !== 'all') throw invalid('Choose 30 days, 90 days or all available history.');
       // Checked after the body arrives: the reset would delete the job this request creates.
       if (reset.running) throw conflict('Starting from scratch is in progress. Try again in a moment.');
-      return historyImporter.start(repo.id, days);
+      const job = historyImporter.start(repo.id, days);
+      sync.wake?.();
+      return job;
     },
     'GET /api/repos/:id/graph': async ({ params: { id }, query }) => {
       const repo = store.getEnabledRepo(id);
       const cursor = query.get('cursor');
       const page: GitHistoryPage = await checkoutGit.history(repo, cursor, store.listBranches(repo), graphScope(query));
-      if (!cursor) page.filterOptions = filterOptions(linkedTypes(store.commitActivity(repo.id)));
+      const allActivity = !cursor ? store.commitActivity(repo.id) : undefined;
+      if (allActivity) page.filterOptions = filterOptions(linkedTypes(allActivity));
+      const pageIds = new Set(page.commits.map(commit => commit.id.toLowerCase()));
       return withCommitActivity(
         page,
-        store.commitActivity(
-          repo.id,
-          page.commits.map(commit => commit.id),
-        ),
+        allActivity ? allActivity.filter(item => pageIds.has(item.sha)) : store.commitActivity(repo.id, [...pageIds]),
       );
     },
     'GET /api/repos/:id/graph/search': async ({ params: { id }, query, signal }) => {

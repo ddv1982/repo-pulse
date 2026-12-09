@@ -76,8 +76,8 @@ test('a cached active PR that Azure returns unreadable when asked by ID is skipp
   let listed = [cachedPr(1), cachedPr(2)];
   const client = createAzureClient({
     cli: fakeCli(async args =>
-      args[0] === 'repos'
-        ? args.includes('1')
+      args.some(arg => arg.startsWith('pullRequestId='))
+        ? args.includes('pullRequestId=1')
           ? { ...cachedPr(1, 'completed'), repository: { id: 'a' }, reviewers: { id: 'r' } }
           : { ...cachedPr(2, 'completed'), repository: { id: 'a' } }
         : { value: listed },
@@ -722,8 +722,8 @@ test('a PR lookup that comes back without a pullRequestId is counted and does no
   let listed: unknown[] = [cachedPr(1), cachedPr(2)];
   const client = createAzureClient({
     cli: fakeCli(async args => {
-      if (args[0] !== 'repos') return { value: listed };
-      if (args.includes('1')) {
+      if (!args.some(arg => arg.startsWith('pullRequestId='))) return { value: listed };
+      if (args.includes('pullRequestId=1')) {
         const withoutId: Record<string, unknown> = { ...cachedPr(1, 'completed'), repository: { id: 'a' } };
         delete withoutId.pullRequestId;
         return withoutId;
@@ -750,8 +750,9 @@ test('a PR lookup answer without a readable ID counts only in its own read and i
   const asked: string[] = [];
   const client = createAzureClient({
     cli: fakeCli(async args => {
-      if (args[0] !== 'repos') return { value: listed };
-      const id = String(args[args.indexOf('--id') + 1]);
+      const prArg = args.find(arg => arg.startsWith('pullRequestId='));
+      if (!prArg) return { value: listed };
+      const id = prArg.slice('pullRequestId='.length);
       asked.push(id);
       const answer: Record<string, unknown> = { ...cachedPr(Number(id), 'completed'), repository: { id: 'a' } };
       if (id === '1') delete answer.pullRequestId;

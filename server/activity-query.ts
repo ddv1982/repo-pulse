@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { activityHighlights, attachHighlights } from './activity-highlights.ts';
+import { createHighlightIndex } from './activity-materialized.ts';
 import { matchesPeople } from './activity-people.ts';
 import { PEOPLE_LIMIT_MESSAGE, foldSearchText, mayMatchNames, nameTerms, parseSearchTerms, peopleNames } from '../src/search-terms.ts';
 import { projectActivity } from '../src/activity.ts';
@@ -77,7 +78,16 @@ const grouped = (selection: string) => `
 export type ActivityFilter = ReturnType<typeof parseActivityFilter>;
 const ciFolds = (highlights: ReturnType<typeof activityHighlights>) =>
   new Map([...highlights.values()].flatMap(({ fold }) => (fold ? [[fold.runKey, fold] as const] : [])));
-type MemberScope = { maxSequence: number; scope: string; params: SqlValue[]; people: boolean; folds?: ReturnType<typeof ciFolds> };
+type MemberScope = {
+  maxSequence: number;
+  scope: string;
+  params: SqlValue[];
+  loadScope: string;
+  loadParams: SqlValue[];
+  people: boolean;
+  needsRepo: boolean;
+  folds?: ReturnType<typeof ciFolds>;
+};
 
 /**
  * Member-level WHERE clause shared by the page query and the member lookup.
@@ -87,18 +97,31 @@ function memberScope(
   selected: string[] | undefined,
   needles: string[],
   people: string[],
-  highlights?: string[],
+  highlights?: string[] | { attached: 0 | 1 },
 ): MemberScope {
   const conditions = ['m.sequence<=?'];
   const params: SqlValue[] = [maxSequence];
+  const loadConditions = ['m.sequence<=?'];
+  const loadParams: SqlValue[] = [maxSequence];
   if (highlights) {
-    conditions.push(`m.group_key IN (
-      SELECT highlight.group_key FROM json_each(?) ids JOIN activity_members highlight ON highlight.event_id=ids.value)`);
-    params.push(JSON.stringify(highlights));
+    if (Array.isArray(highlights)) {
+      conditions.push(`m.group_key IN (
+        SELECT highlight.group_key FROM json_each(?) ids JOIN activity_members highlight ON highlight.event_id=ids.value)`);
+      params.push(JSON.stringify(highlights));
+    } else {
+      conditions.push('m.group_key IN (SELECT group_key FROM temp_highlight_keys WHERE attached<=?)');
+      params.push(highlights.attached);
+    }
   }
   if (selected) {
-    conditions.push(selected.length ? `e.repo_id IN (${selected.map(() => '?').join(',')})` : '0');
-    params.push(...selected);
+    const repoClause = selected.length ? 'e.repo_id IN (SELECT value FROM json_each(?))' : '0';
+    conditions.push(repoClause);
+    loadConditions.push(repoClause);
+    if (selected.length) {
+      const reposJson = JSON.stringify(selected);
+      params.push(reposJson);
+      loadParams.push(reposJson);
+    }
   }
   // A text term of two or more words also matches a person by word starts, as People does.
   const names = nameTerms(needles);
@@ -109,28 +132,45 @@ function memberScope(
     const direct = [...new Set([...needles, ...folded])];
     const placeholders = folded.map(() => '?').join(',');
     // Run Unicode normalization only after the substring lookup misses and only on non-ASCII text.
-    conditions.push(`(CASE
+    const textClause = `(CASE
       WHEN ${direct.map(() => match).join(' OR ')} THEN 1
       WHEN m.search_text GLOB '*[^ -~]*' AND matches_folded(m.search_text,${placeholders}) THEN 1
       WHEN ${repoName} GLOB '*[^ -~]*' AND matches_folded(${repoName},${placeholders}) THEN 1
       ${names.length ? `WHEN matches_name_terms(m.search_text,e.id,e.data,n.data,${names.map(() => '?').join(',')}) THEN 1` : ''}
-      ELSE 0 END)`);
-    params.push(...direct.flatMap(needle => [needle, needle]), ...folded, ...folded, ...names);
+      ELSE 0 END)`;
+    const textParams = [...direct.flatMap(needle => [needle, needle]), ...folded, ...folded, ...names];
+    conditions.push(textClause);
+    loadConditions.push(textClause);
+    params.push(...textParams);
+    loadParams.push(...textParams);
   }
   if (people.length) {
-    conditions.push(`matches_people(e.id,e.data,n.data,${people.map(() => '?').join(',')})`);
+    const peopleClause = `matches_people(e.id,e.data,n.data,${people.map(() => '?').join(',')})`;
+    conditions.push(peopleClause);
+    loadConditions.push(peopleClause);
     params.push(...people);
+    loadParams.push(...people);
   }
-  return { maxSequence, scope: conditions.join(' AND '), params, people: people.length > 0 || names.length > 0 };
+  return {
+    maxSequence,
+    scope: conditions.join(' AND '),
+    params,
+    loadScope: loadConditions.join(' AND '),
+    loadParams,
+    people: people.length > 0 || names.length > 0,
+    needsRepo: needles.length > 0,
+  };
 }
 
 const attachedRuns = (highlights: ReturnType<typeof activityHighlights>) =>
   [...highlights.values()].flatMap(({ ci }) => ci?.map(run => run.id) ?? []);
 
+type Prep = (sql: string) => import('node:sqlite').StatementSync;
+
 /** Kinds and statuses of the runs shown under other rows, which a CI type or status filter lists as rows. */
-function attachedOptions(db: import('node:sqlite').DatabaseSync, member: MemberScope, view: string): FilterRow[] {
+function attachedOptions(prep: Prep, member: MemberScope, view: string): FilterRow[] {
   const { sql, params } = matchedScope(member, { type: 'all' }, view);
-  return db.prepare(`${sql} SELECT DISTINCT kind,status,NULL AS evidence FROM matched`).all(...params) as FilterRow[];
+  return prep(`${sql} SELECT DISTINCT kind,status,NULL AS evidence FROM matched`).all(...params) as FilterRow[];
 }
 
 function highlightScope(
@@ -140,23 +180,30 @@ function highlightScope(
   names: string[],
   filter: ActivityFilter,
   highlights: ReturnType<typeof activityHighlights>,
+  materialized = false,
 ) {
   // CI filters and search also list the runs shown under another row, as rows of their own.
   const ciFilter = (filter.type === 'kind' && filter.id === 'build') || filter.type === 'status';
-  const ids = [...highlights.keys(), ...(ciFilter || needles.length ? attachedRuns(highlights) : [])];
-  const scope = memberScope(through, selected, needles, names, ids);
+  const includeAttached = ciFilter || needles.length > 0;
+  const highlightFilter = materialized
+    ? ({ attached: includeAttached ? 1 : 0 } as const)
+    : [...highlights.keys(), ...(includeAttached ? attachedRuns(highlights) : [])];
+  const scope = memberScope(through, selected, needles, names, highlightFilter);
   if (filter.type === 'all' && !needles.length && !names.length) {
     const folds = ciFolds(highlights);
     if (folds.size) scope.folds = folds;
   }
   if (filter.type === 'kind' && filter.id === 'push') {
+    const pushIds = JSON.stringify([...highlights.keys()]);
     scope.scope += ' AND m.event_id IN (SELECT value FROM json_each(?))';
-    scope.params.push(JSON.stringify([...highlights.keys()]));
+    scope.params.push(pushIds);
+    scope.loadScope += ' AND m.event_id IN (SELECT value FROM json_each(?))';
+    scope.loadParams.push(pushIds);
   }
   return scope;
 }
 
-function matchedScope({ scope, params, people, folds }: MemberScope, filter: ActivityFilter, view: string) {
+function matchedScope({ scope, params, people, needsRepo, folds }: MemberScope, filter: ActivityFilter, view: string) {
   const rawKind = filter.type === 'kind';
   const selection = rawKind ? 'kind_scope' : 'scoped';
   const kindScope = rawKind ? ', kind_scope AS (SELECT * FROM scoped WHERE kind=?)' : '';
@@ -178,7 +225,7 @@ function matchedScope({ scope, params, people, folds }: MemberScope, filter: Act
         SELECT m.event_id,${folds ? 'COALESCE(ci.host_key,m.group_key) AS group_key,m.group_key AS original_key,ci.host_id' : 'm.group_key,NULL AS host_id'},
           m.kind,m.status_id,m.evidence_id,m.observed,m.time,
           CASE WHEN e.seen=0 AND e.imported=0 THEN 1 ELSE 0 END AS unseen
-        FROM activity_members m JOIN events e ON e.id=m.event_id JOIN repositories r ON r.id=e.repo_id
+        FROM activity_members m JOIN events e ON e.id=m.event_id${needsRepo ? ' JOIN repositories r ON r.id=e.repo_id' : ''}
         ${people ? 'LEFT JOIN enrichment n ON n.event_id=e.id' : ''}
         ${folds ? 'LEFT JOIN linked_ci ci ON ci.run_key=m.group_key' : ''}
         WHERE ${scope}
@@ -236,28 +283,26 @@ function pageQuery(member: MemberScope, filter: ActivityFilter, view: string, po
  * Loads and hydrates every event in the selected groups, keyed by group.
  */
 function loadMembers(
-  db: import('node:sqlite').DatabaseSync,
+  prep: Prep,
   hydrate: (row: SqlRow) => ActivityEvent,
-  { scope, params, folds }: MemberScope,
+  { loadScope, loadParams, needsRepo, folds }: MemberScope,
   filter: ActivityFilter,
   keys: string[],
 ) {
   const rawKind = filter.type === 'kind';
-  const groupScope = rawKind ? `${scope} AND m.kind=?` : scope;
-  const rowParams = rawKind && filter.type === 'kind' ? [...params, filter.id] : params;
+  const groupScope = rawKind ? `${loadScope} AND m.kind=?` : loadScope;
+  const rowParams = rawKind && filter.type === 'kind' ? [...loadParams, filter.id] : loadParams;
   const selected = new Set(keys);
   const originalKeys = [...keys, ...[...(folds?.values() ?? [])].filter(fold => selected.has(fold.hostKey)).map(fold => fold.runKey)];
   const raw = keys.length
-    ? db
-        .prepare(
-          `
+    ? prep(
+        `
       SELECT e.id,e.data,e.seen,e.imported,n.data AS enrichment,m.group_key AS activity_key
       FROM events e LEFT JOIN enrichment n ON n.event_id=e.id
-      JOIN activity_members m ON m.event_id=e.id JOIN repositories r ON r.id=e.repo_id
+      JOIN activity_members m ON m.event_id=e.id${needsRepo ? ' JOIN repositories r ON r.id=e.repo_id' : ''}
       WHERE ${groupScope} AND m.group_key IN (SELECT value FROM json_each(?))
     `,
-        )
-        .all(...rowParams, JSON.stringify(originalKeys))
+      ).all(...rowParams, JSON.stringify(originalKeys))
     : [];
   const members: Map<string, ActivityEvent[]> = new Map();
   for (const row of raw) {
@@ -270,13 +315,15 @@ function loadMembers(
   return members;
 }
 
-function markLatestPrMilestones(db: import('node:sqlite').DatabaseSync, items: ActivityItem[], through: number) {
-  const latest = db.prepare(`SELECT e.id FROM events e JOIN activity_members m ON m.event_id=e.id
-    WHERE e.repo_id=? AND json_extract(e.data,'$.kind')='pr' AND CAST(json_extract(e.data,'$.data.pullRequestId') AS TEXT)=?
-      AND m.sequence<=? ORDER BY m.time DESC,m.observed DESC,m.event_id DESC LIMIT 1`);
+function markLatestPrMilestones(prep: Prep, items: ActivityItem[], through: number) {
+  let latest: import('node:sqlite').StatementSync | undefined;
   for (const item of items) {
-    if (item.kind === 'pr' && item.data?.pullRequestId && item.data.reviewers?.length)
+    if (item.kind === 'pr' && item.data?.pullRequestId && item.data.reviewers?.length) {
+      latest ??= prep(`SELECT e.id FROM events e JOIN activity_members m ON m.event_id=e.id
+        WHERE e.repo_id=? AND json_extract(e.data,'$.kind')='pr' AND CAST(json_extract(e.data,'$.data.pullRequestId') AS TEXT)=?
+          AND m.sequence<=? ORDER BY m.time DESC,m.observed DESC,m.event_id DESC LIMIT 1`);
       item.latestPrMilestone = latest.get(item.repoId, String(item.data.pullRequestId), through)?.id === item.id;
+    }
   }
 }
 
@@ -286,7 +333,7 @@ const PULL_REF = /^refs\/pull\/(\d+)\//;
  * A CI run on refs/pull/N names no branch. Each such run in the page gets the refs of the newest stored event of
  * that pull request, so a reader sees the source branch without the PR being on the same page. Saved events stay as they are.
  */
-function attachPullRequests(db: import('node:sqlite').DatabaseSync, groups: Iterable<ActivityEvent[]>) {
+function attachPullRequests(prep: Prep, groups: Iterable<ActivityEvent[]>) {
   const runs: Map<string, ActivityEvent[]> = new Map();
   for (const events of groups)
     for (const event of events) {
@@ -301,17 +348,15 @@ function attachPullRequests(db: import('node:sqlite').DatabaseSync, groups: Iter
   const wanted = [...runs.keys()].map(key => JSON.parse(key) as [string, string]);
   const repoIds = [...new Set(wanted.map(([repoId]) => repoId))];
   const ids = [...new Set(wanted.map(([, id]) => id))];
-  const rows = db
-    .prepare(
-      `SELECT repo_id, CAST(json_extract(data,'$.data.pullRequestId') AS TEXT) AS id,
+  const rows = prep(
+    `SELECT repo_id, CAST(json_extract(data,'$.data.pullRequestId') AS TEXT) AS id,
         COALESCE(json_extract(data,'$.data.sourceRefName'), NULLIF(json_extract(data,'$.branch'),'')) AS source, json_extract(data,'$.data.targetRefName') AS target,
         json_extract(data,'$.data.fork') AS fork, json_extract(data,'$.data.pullRequestCreatedAt') AS created_at
-      FROM events WHERE repo_id IN (${repoIds.map(() => '?').join(',')}) AND json_extract(data,'$.kind')='pr'
-        AND CAST(json_extract(data,'$.data.pullRequestId') AS TEXT) IN (${ids.map(() => '?').join(',')})
+      FROM events WHERE repo_id IN (SELECT value FROM json_each(?)) AND json_extract(data,'$.kind')='pr'
+        AND CAST(json_extract(data,'$.data.pullRequestId') AS TEXT) IN (SELECT value FROM json_each(?))
         AND source IS NOT NULL
       ORDER BY julianday(time) DESC, julianday(observed_at) DESC, rowid DESC`,
-    )
-    .all(...repoIds, ...ids);
+  ).all(JSON.stringify(repoIds), JSON.stringify(ids));
   const done = new Set();
   for (const row of rows) {
     const key = JSON.stringify([row.repo_id, row.id]);
@@ -330,12 +375,12 @@ function attachPullRequests(db: import('node:sqlite').DatabaseSync, groups: Iter
 }
 
 /** A cached peeled commit applies only to the exact tag object recorded by the push. */
-function attachTaggedCommits(db: import('node:sqlite').DatabaseSync, items: ActivityItem[]) {
+function attachTaggedCommits(prep: Prep, items: ActivityItem[]) {
   let readRef: import('node:sqlite').StatementSync | undefined;
   for (const item of items) {
     const { name, newObjectId, evidence, change } = item.data ?? {};
     if (item.kind !== 'tag' || evidence !== 'push' || change !== 'created' || !name?.startsWith('refs/tags/') || !newObjectId) continue;
-    readRef ??= db.prepare(`SELECT json_extract(data,'$.peeledObjectId') AS commit_id FROM entities
+    readRef ??= prep(`SELECT json_extract(data,'$.peeledObjectId') AS commit_id FROM entities
       WHERE repo_id=? AND type='ref' AND id=? AND lower(json_extract(data,'$.objectId'))=?`);
     const commit = readRef.get(item.repoId, name, newObjectId.toLowerCase())?.commit_id;
     if (typeof commit === 'string') item.data = { ...item.data, peeledObjectId: commit };
@@ -343,7 +388,7 @@ function attachTaggedCommits(db: import('node:sqlite').DatabaseSync, items: Acti
 }
 
 /** Resolve boundaries from the cached events even when the corresponding rows are seen, filtered out, or off-page. */
-function attachBranchLifetimes(db: import('node:sqlite').DatabaseSync, items: ActivityItem[], maxSequence: number) {
+function attachBranchLifetimes(prep: Prep, items: ActivityItem[], maxSequence: number) {
   const wanted = items.flatMap((item, index) => {
     const pushId = Number(item.data?.pushId);
     const sequence = Number.isSafeInteger(pushId) && pushId > 0 ? pushId : null;
@@ -361,9 +406,8 @@ function attachBranchLifetimes(db: import('node:sqlite').DatabaseSync, items: Ac
     return refs;
   });
   if (!wanted.length) return;
-  const boundaries = db
-    .prepare(
-      `WITH refs AS (
+  const boundaries = prep(
+    `WITH refs AS (
         SELECT json_extract(value,'$[0]') AS idx, json_extract(value,'$[1]') AS repo,
           json_extract(value,'$[2]') AS ref, julianday(json_extract(value,'$[3]')) AS at,
           json_extract(value,'$[4]') AS pr_source, json_extract(value,'$[5]') AS push_id,
@@ -389,8 +433,7 @@ function attachBranchLifetimes(db: import('node:sqlite').DatabaseSync, items: Ac
             ELSE CAST(json_extract(e.data,'$.data.pushId') AS INTEGER)<wanted.push_id END)
         ORDER BY julianday(e.time) DESC, CAST(json_extract(e.data,'$.data.pushId') AS INTEGER) DESC, e.id DESC LIMIT 1
       ),'') AS boundary FROM wanted`,
-    )
-    .all(JSON.stringify(wanted), maxSequence, maxSequence);
+  ).all(JSON.stringify(wanted), maxSequence, maxSequence);
   for (const { idx, ref, boundary, pr_source } of boundaries) {
     const item = items[Number(idx)];
     if (!item) continue;
@@ -436,6 +479,10 @@ export function createActivityQuery(
   hydrate: (row: SqlRow) => ActivityEvent,
   requireRepo: (repoId: string) => unknown,
   contentRevision: () => string,
+  {
+    repoContentRevision = () => contentRevision(),
+    seenRevision = () => 0,
+  }: { repoContentRevision?: (repoId: string) => string; seenRevision?: () => number } = {},
 ) {
   db.function('matches_folded', { deterministic: true, varargs: true }, (text, ...terms) => {
     if (typeof text !== 'string') return 0;
@@ -467,22 +514,18 @@ export function createActivityQuery(
     return { selected, filter, needles, names };
   }
 
-  const highlightCache = new Map<string, ReturnType<typeof activityHighlights>>();
-  let cachedRevision: string | undefined;
-  function readHighlights(through: number, selected: string[] | undefined) {
-    const revision = contentRevision();
-    if (cachedRevision !== revision) {
-      cachedRevision = revision;
-      highlightCache.clear();
-    }
-    const key = JSON.stringify([through, selected]);
-    const cached = highlightCache.get(key);
+  const statements = new Map<string, import('node:sqlite').StatementSync>();
+  const prep: Prep = sql => {
+    const cached = statements.get(sql);
     if (cached) return cached;
-    const projection = activityHighlights(db, hydrate, through, selected);
-    if (highlightCache.size >= 4) highlightCache.delete(highlightCache.keys().next().value ?? '');
-    highlightCache.set(key, projection);
-    return projection;
-  }
+    if (statements.size >= 64) statements.delete(statements.keys().next().value ?? '');
+    const stmt = db.prepare(sql);
+    statements.set(sql, stmt);
+    return stmt;
+  };
+  const maxSeqStmt = prep('SELECT COALESCE(MAX(sequence),0) AS id FROM activity_members');
+  const index = createHighlightIndex(db, prep, hydrate, { contentRevision, repoContentRevision, seenRevision });
+  const stampCache = new WeakMap<ReturnType<typeof activityHighlights>, { plain?: string; folded?: string }>();
 
   function pageRevision(
     highlights: ReturnType<typeof activityHighlights>,
@@ -491,9 +534,15 @@ export function createActivityQuery(
     folds: MemberScope['folds'],
   ) {
     // Late inserts are pinned out. A label or rewrite change to an existing row may invalidate the window.
-    const stamp = createHash('sha256')
-      .update(JSON.stringify([[...highlights.keys()], [...(folds?.values() ?? [])]]))
-      .digest('base64url');
+    let stamps = stampCache.get(highlights);
+    if (!stamps) stampCache.set(highlights, (stamps = {}));
+    const slot = folds ? 'folded' : 'plain';
+    const stamp =
+      stamps[slot] ??
+      (stamps[slot] = createHash('sha256')
+        // Sorted: the latest and historical projections insert the same highlights in different orders.
+        .update(JSON.stringify([[...highlights.keys()].sort(), [...(folds?.values() ?? [])].map(fold => JSON.stringify(fold)).sort()]))
+        .digest('base64url'));
     // Read state never moves a group in the order, so marking rows seen keeps the cursor of every view valid.
     return `highlights:${stamp}:${filtered || activityFilter ? contentRevision() : ''}`;
   }
@@ -505,13 +554,13 @@ export function createActivityQuery(
     highlights: ReturnType<typeof activityHighlights>,
   ) {
     const members = loadMembers(
-      db,
+      prep,
       hydrate,
       member,
       filter,
       selectedGroups.map(group => group.key),
     );
-    attachPullRequests(db, members.values());
+    attachPullRequests(prep, members.values());
     const items = selectedGroups.flatMap(group => {
       const item = projectActivity(group.key, members.get(group.key) || [], group.representative);
       if (!item) return [];
@@ -520,6 +569,22 @@ export function createActivityQuery(
     });
     attachHighlights(items, highlights);
     return items;
+  }
+
+  function readPageRow(
+    member: MemberScope,
+    filter: ActivityFilter,
+    view: string,
+    position: Position | undefined,
+    pageSize: number,
+    useFastPath: boolean,
+    selected: string[] | undefined,
+  ) {
+    if (useFastPath) {
+      return index.queryFastPage(selected, view, Boolean(member.folds?.size), position?.after, pageSize, !position);
+    }
+    const query = pageQuery(member, filter, view, position, pageSize);
+    return prep(query.sql).get(...query.params);
   }
 
   function queryActivity({
@@ -535,29 +600,30 @@ export function createActivityQuery(
     const { selected, filter, needles, names } = readScope({ repoIds, activityFilter, search, people });
     const filterKey = JSON.stringify({ selected, view, filter, search: needles, people: names });
     const position = decodeCursor(cursor, filterKey);
-    const maxSequence =
-      position?.maxSequence ?? Number(db.prepare('SELECT COALESCE(MAX(sequence),0) AS id FROM activity_members').get()?.id);
-    const highlights = readHighlights(maxSequence, selected);
-    const member = highlightScope(maxSequence, selected, needles, names, filter, highlights);
+    const maxSequence = position?.maxSequence ?? Number(maxSeqStmt.get()?.id);
+    const { highlights, isLatest, repos } = index.readHighlights(maxSequence, selected);
+    const useFastPath = isLatest && filter.type === 'all' && !needles.length && !names.length;
+    if (isLatest) index.ensureMaterialized(repos, maxSequence);
+    const member = highlightScope(maxSequence, selected, needles, names, filter, highlights, isLatest);
     const revision = pageRevision(highlights, Boolean(needles.length || names.length), activityFilter, member.folds);
     if (position && position.revision !== revision) {
       throw conflict('Activity changed while loading results. Try again.', 'ACTIVITY_CHANGED');
     }
-    const query = pageQuery(member, filter, view, position, pageSize);
-    const page = db.prepare(query.sql).get(...query.params);
+    const page = readPageRow(member, filter, view, position, pageSize, useFastPath, selected);
     const groups = JSON.parse(String(page?.groups)) as Group[];
     const countRows = JSON.parse(String(page?.counts)) as CountRow[];
     const runs = page?.options && !needles.length ? attachedRuns(highlights) : [];
-    const attached = runs.length ? attachedOptions(db, memberScope(maxSequence, selected, [], names, runs), view) : [];
-    const options = page?.options ? filterOptions([...(JSON.parse(String(page.options)) as FilterRow[]), ...attached]) : undefined;
+    const attached = runs.length ? attachedOptions(prep, memberScope(maxSequence, selected, [], names, runs), view) : [];
+    const options =
+      typeof page?.options === 'string' ? filterOptions([...(JSON.parse(page.options) as FilterRow[]), ...attached]) : undefined;
     const selectedGroups = groups.slice(0, pageSize);
     const items = materializePage(member, filter, selectedGroups, highlights);
-    markLatestPrMilestones(db, items, maxSequence);
-    attachTaggedCommits(db, items);
-    attachBranchLifetimes(db, items, maxSequence);
+    markLatestPrMilestones(prep, items, maxSequence);
+    attachTaggedCommits(prep, items);
+    attachBranchLifetimes(prep, items, maxSequence);
     const counts = summarizeCounts(
       countRows,
-      page?.original_ci_counts ? (JSON.parse(String(page.original_ci_counts)) as CiCounts) : undefined,
+      typeof page?.original_ci_counts === 'string' ? (JSON.parse(page.original_ci_counts) as CiCounts) : undefined,
     );
     const nextCursor = groups.length > pageSize ? encodeCursor(selectedGroups.at(-1), maxSequence, filterKey, revision) : null;
     return { items, nextCursor, ...counts, filterOptions: options, asOf: maxSequence };
@@ -565,21 +631,22 @@ export function createActivityQuery(
   // `through` is the snapshot a page was read at, so updates recorded after the user saw the page stay unread.
   queryActivity.unseenIds = (input: ActivityRequest & { through?: number | undefined }) => {
     const { selected, filter, needles, names } = readScope(input);
-    const latest = Number(db.prepare('SELECT COALESCE(MAX(sequence),0) AS id FROM activity_members').get()?.id);
+    const latest = Number(maxSeqStmt.get()?.id);
     const maxSequence = input.through === undefined ? latest : Math.min(input.through, latest);
-    const highlights = readHighlights(maxSequence, selected);
+    const { highlights, isLatest, repos } = index.readHighlights(maxSequence, selected);
+    if (isLatest) index.ensureMaterialized(repos, maxSequence);
     const { sql, params, selection } = matchedScope(
-      highlightScope(maxSequence, selected, needles, names, filter, highlights),
+      highlightScope(maxSequence, selected, needles, names, filter, highlights, isLatest),
       filter,
       'new',
     );
-    return db
-      .prepare(
-        `${sql} SELECT source.event_id FROM ${selection} source
+    return prep(
+      `${sql} SELECT source.event_id FROM ${selection} source
       JOIN matched ON matched.key=source.group_key WHERE source.unseen>0`,
-      )
+    )
       .all(...params)
       .map(row => String(row.event_id));
   };
+  queryActivity.notifySeen = index.notifySeen;
   return queryActivity;
 }

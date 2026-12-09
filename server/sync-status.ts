@@ -59,7 +59,15 @@ function behindText(ms: number) {
   return `about ${count} ${unit}${count === 1 ? '' : 's'} behind`;
 }
 
-const overdueAfter = (stream: StreamState) => (stream.stream === 'refs' ? 20 : 10) * MINUTE;
+const MAX_SCHEDULED_CADENCE = 65 * MINUTE;
+const overdueAfter = (stream: StreamState) => {
+  const base = (stream.stream === 'refs' ? 20 : 10) * MINUTE;
+  // A stream whose last attempt succeeded may be scheduled further out than the base (quiet backoff, slow sweeps);
+  // lateness then counts from that schedule. A failed attempt's retry backoff does not count.
+  if (stream.error || !stream.initialized || !(time(stream.lastAttempt) - time(stream.lastSuccess) <= LATE)) return base;
+  const scheduled = time(stream.nextAt) - time(stream.lastSuccess);
+  return Number.isFinite(scheduled) && scheduled > base ? Math.min(MAX_SCHEDULED_CADENCE, scheduled + LATE) : base;
+};
 /** NaN when absent. */
 const time = (value: string | undefined) => Date.parse(value ?? '');
 
