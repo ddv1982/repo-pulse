@@ -12,6 +12,7 @@ import type { Repository, StreamState } from '../src/contract.ts';
 import { dataOf, fieldsOf, present, stub } from './fixtures/typed.ts';
 import { historyImportJob } from './fixtures/jobs.ts';
 import type { Job } from '../server/store-records.ts';
+import { slow } from './fixtures/slow.ts';
 
 type Reviewer = NonNullable<EventData['reviewers']>[number];
 const repo = stub<Repository>({ id: 'repo', name: 'Repo', azureId: 'a' });
@@ -549,43 +550,47 @@ test('opening a database with merge work left drops the jobs and keeps evidence 
   rmSync(dir, { recursive: true });
 });
 
-test('opening a v11 database deletes the cached commit and commit-pr entities, retires the Merge commit filter and shrinks the file', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'pulse-cache-')),
-    path = join(dir, 'v11.sqlite');
-  let store = createStore(path);
-  store.saveRepo(repo);
-  const padding = 'x'.repeat(2000);
-  store.commitPage({ repoId: repo.id, entities: [{ type: 'ref', id: 'refs/heads/main', data: { objectId: 'a' } }] });
-  store.insertEvents([event('graph')]);
-  store.enrichEvent('graph', { mergeEvidence: { status: 'complete', commits: [{ commitId: 'm', parents: ['a', 'b'] }], prs: [] } });
-  store.close();
-  const db = new DatabaseSync(path);
-  // Commits and their PR lookups as the earlier merge analysis cached them; no current entity type has these shapes.
-  const insert = db.prepare('INSERT INTO entities(repo_id,type,id,data) VALUES(?,?,?,?)');
-  for (let index = 0; index < 500; index++) {
-    insert.run(repo.id, 'commit', `c${index}`, JSON.stringify({ commitId: `c${index}`, parents: [], comment: padding }));
-    insert.run(repo.id, 'commit-pr', `c${index}`, JSON.stringify({ associations: [], comment: padding }));
-  }
-  db.exec(`PRAGMA user_version=11; CREATE TABLE IF NOT EXISTS rules (id TEXT PRIMARY KEY,data TEXT NOT NULL);
+test(
+  'opening a v11 database deletes the cached commit and commit-pr entities, retires the Merge commit filter and shrinks the file',
+  slow,
+  () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pulse-cache-')),
+      path = join(dir, 'v11.sqlite');
+    let store = createStore(path);
+    store.saveRepo(repo);
+    const padding = 'x'.repeat(2000);
+    store.commitPage({ repoId: repo.id, entities: [{ type: 'ref', id: 'refs/heads/main', data: { objectId: 'a' } }] });
+    store.insertEvents([event('graph')]);
+    store.enrichEvent('graph', { mergeEvidence: { status: 'complete', commits: [{ commitId: 'm', parents: ['a', 'b'] }], prs: [] } });
+    store.close();
+    const db = new DatabaseSync(path);
+    // Commits and their PR lookups as the earlier merge analysis cached them; no current entity type has these shapes.
+    const insert = db.prepare('INSERT INTO entities(repo_id,type,id,data) VALUES(?,?,?,?)');
+    for (let index = 0; index < 500; index++) {
+      insert.run(repo.id, 'commit', `c${index}`, JSON.stringify({ commitId: `c${index}`, parents: [], comment: padding }));
+      insert.run(repo.id, 'commit-pr', `c${index}`, JSON.stringify({ associations: [], comment: padding }));
+    }
+    db.exec(`PRAGMA user_version=11; CREATE TABLE IF NOT EXISTS rules (id TEXT PRIMARY KEY,data TEXT NOT NULL);
     UPDATE activity_members SET evidence_id='merge-commit' WHERE event_id='graph';`);
-  db.close();
-  const before = statSync(path).size;
-  store = createStore(path);
-  store.close();
-  const check = new DatabaseSync(path);
-  assert.deepEqual(
-    check
-      .prepare('SELECT type,COUNT(*) AS count FROM entities GROUP BY type')
-      .all()
-      .map(row => ({ ...row })),
-    [{ type: 'ref', count: 1 }],
-  );
-  assert.equal(check.prepare("SELECT 1 FROM sqlite_schema WHERE name='rules'").get(), undefined);
-  assert.equal(present(check.prepare("SELECT evidence_id FROM activity_members WHERE event_id='graph'").get()).evidence_id, '');
-  check.close();
-  assert.ok(statSync(path).size < before / 2, `${statSync(path).size} bytes after, ${before} before`);
-  rmSync(dir, { recursive: true });
-});
+    db.close();
+    const before = statSync(path).size;
+    store = createStore(path);
+    store.close();
+    const check = new DatabaseSync(path);
+    assert.deepEqual(
+      check
+        .prepare('SELECT type,COUNT(*) AS count FROM entities GROUP BY type')
+        .all()
+        .map(row => ({ ...row })),
+      [{ type: 'ref', count: 1 }],
+    );
+    assert.equal(check.prepare("SELECT 1 FROM sqlite_schema WHERE name='rules'").get(), undefined);
+    assert.equal(present(check.prepare("SELECT evidence_id FROM activity_members WHERE event_id='graph'").get()).evidence_id, '');
+    check.close();
+    assert.ok(statSync(path).size < before / 2, `${statSync(path).size} bytes after, ${before} before`);
+    rmSync(dir, { recursive: true });
+  },
+);
 
 test('Activity revision advances only for committed changes to page data', () => {
   const store = setup();
@@ -845,7 +850,7 @@ test('a fresh database is created with its final activity columns', () => {
   rmSync(dir, { recursive: true });
 });
 
-test('every older database version and a fresh database end at the latest version, and a newer one is refused', () => {
+test('every older database version and a fresh database end at the latest version, and a newer one is refused', slow, () => {
   const latest = 15;
   const dir = mkdtempSync(join(tmpdir(), 'pulse-versions-'));
   const versionOf = (path: string) => {
@@ -1167,7 +1172,7 @@ test('a CI run on a pull request ref carries the refs of the stored pull request
   store.close();
 });
 
-test('a compaction blocked by an open reader stays pending and finishes on the next start', () => {
+test('a compaction blocked by an open reader stays pending and finishes on the next start', slow, () => {
   const dir = mkdtempSync(join(tmpdir(), 'pulse-compact-busy-'));
   const path = join(dir, 'state.sqlite');
   createStore(path).close();
