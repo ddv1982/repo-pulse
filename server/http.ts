@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve, dirname, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { timingSafeEqual } from 'node:crypto';
-import { AppError, forbidden, invalid, type ErrorKind } from './errors.ts';
+import { AppError, forbidden, invalid, logUnexpected, type ErrorKind } from './errors.ts';
 import { ROUTES } from '../src/contract.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ErrorResponse, RouteKey, RouteParams, RouteResponse, SessionResponse } from '../src/contract.ts';
@@ -237,7 +237,7 @@ export function createHttpServer({
       // An AppError carries already-redacted, actionable text; unexpected errors stay local.
       const known = caught instanceof AppError ? caught : null;
       const status = known ? STATUS[known.kind] : 500;
-      if (status === 500) console.error('Request failed:', (caught as Error | null)?.name);
+      if (status === 500) logUnexpected('Request failed', caught);
       return json(res, status, {
         message: known?.message ?? 'Something went wrong. Try again; cached data is kept.',
         code: known?.code,

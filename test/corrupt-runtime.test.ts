@@ -175,7 +175,8 @@ test('an API request that cannot read a corrupt stream logs a 500 and reports th
   assert.equal(response.status, 500);
   assert.deepEqual(await response.json(), streamError);
   assert.deepEqual(
-    log.mock.calls.map(call => call.arguments),
-    [['Request failed:', 'Error']],
+    log.mock.calls.map(call => call.arguments[0]),
+    ['Request failed:'],
   );
+  assert.match(String(log.mock.calls[0]?.arguments[1]), /stored streams row "one\/pushes" cannot be read[\s\S]*at /);
 });
