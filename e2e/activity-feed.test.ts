@@ -58,7 +58,7 @@ test('the branch tree works with the unread filter and keeps status markers on n
 });
 
 test('linked failures reopen a seen merge in Unread without a duplicate CI row', async t => {
-  const { page, runtime } = await setup(t, true, { highlights: true });
+  const { page, runtime } = await setup(t, true);
   const { store } = runtime;
   store.acknowledge(store.queryActivity.unseenIds({}));
   const ref = 'refs/heads/main';
@@ -364,7 +364,7 @@ test('Activity keeps the branch tree while exposing merge status, CI and push co
 });
 
 test('Activity shows only highlights and links a landing and quieter CI to its details', async t => {
-  const { page, runtime } = await setup(t, true, { highlights: true });
+  const { page, runtime } = await setup(t, true);
   const head = 'c'.repeat(40);
   const base = { repoId: 'demo-billing', branch: 'main', time: new Date().toISOString() };
   const main = 'refs/heads/main';
@@ -1054,7 +1054,7 @@ test('each rare piece of a row has its place', async t => {
 });
 
 test('a PR already open before monitoring shows in Imported history with its branch CI', async t => {
-  const { page, runtime } = await setup(t, true, { highlights: true });
+  const { page, runtime } = await setup(t, true);
   const ref = 'refs/heads/feature/example-change';
   const head = 'e'.repeat(40);
   const base = { repoId: 'demo-billing', branch: 'feature/example-change', imported: true, seen: true };
@@ -1098,7 +1098,7 @@ test('a PR already open before monitoring shows in Imported history with its bra
 });
 
 test('live pushes to an open PR show as one unread New revision row in Activity', async t => {
-  const { page, runtime } = await setup(t, true, { highlights: true });
+  const { page, runtime } = await setup(t, true);
   const ref = 'refs/heads/feature/example-change';
   const snapshot = (id: string, minute: number, sourceCommit: string, imported = false) => ({
     repoId: 'demo-billing',
@@ -1129,7 +1129,7 @@ test('live pushes to an open PR show as one unread New revision row in Activity'
 });
 
 test('a failed CI run on a tag links to the tag it tested', async t => {
-  const { page, runtime } = await setup(t, true, { highlights: true });
+  const { page, runtime } = await setup(t, true);
   const commit = 'f'.repeat(40);
   const base = { repoId: 'demo-billing', seen: false, imported: false };
   runtime.store.insertEvents([

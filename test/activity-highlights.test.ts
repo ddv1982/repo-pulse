@@ -23,7 +23,7 @@ const push = (id: string, minute: number, ref: string, tip: string) =>
 const ids = (items: ActivityEvent[]) => items.map(item => item.id);
 
 test('highlights are selected before pagination, with a shared unread scope and pinned late merge evidence', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   const landing = 'b'.repeat(40);
   store.insertEvents([
@@ -56,7 +56,7 @@ test('highlights are selected before pagination, with a shared unread scope and 
 });
 
 test('historical terminal PRs stay seen and live transitions preserve separate milestones', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   const approved = [{ name: 'Required', vote: 10, required: true }];
   store.insertEvents([
@@ -90,7 +90,7 @@ const run = (id: string, minute: number, definition: number, result: string, rev
   });
 
 test('CI rolls up exact and known later revisions by pipeline, with attempts reachable through the PR', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   store.insertEvents([
     pr('ready', 1, { previewCommit: 'old' }),
@@ -115,7 +115,7 @@ test('CI rolls up exact and known later revisions by pipeline, with attempts rea
 });
 
 test('a verified landing run leads validation history and an off-cap failing pipeline stays visible', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   const landing = { sourceBranch: main, reason: 'individualCI' };
   store.insertEvents([
@@ -148,7 +148,7 @@ test('a verified landing run leads validation history and an off-cap failing pip
 });
 
 test('a failing pipeline headlines next to the current pass of another pipeline', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   const landing = { sourceBranch: main, reason: 'individualCI' };
   const dbtBuild = { ...landing, definition: { id: 1, name: 'dbt-build' } };
@@ -173,7 +173,7 @@ test('a failing pipeline headlines next to the current pass of another pipeline'
 });
 
 test('new linked CI brings a seen merge back as one unread row with both pipeline results', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   const landing = { sourceBranch: main, reason: 'individualCI' };
   store.insertEvents([
@@ -210,7 +210,7 @@ test('new linked CI brings a seen merge back as one unread row with both pipelin
 });
 
 test('a PR milestone after linked CI keeps its own timestamp', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   const reviewer = { name: 'Jo', required: true, vote: 10 };
   store.insertEvents([
@@ -228,7 +228,7 @@ test('a PR milestone after linked CI keeps its own timestamp', () => {
 });
 
 test('a failure that starts before a recorded merge keeps the existing alert scope and host link', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   const release = 'refs/heads/release';
   store.insertEvents([
@@ -245,7 +245,7 @@ test('a failure that starts before a recorded merge keeps the existing alert sco
 });
 
 test('only a unique tested push hosts branch CI, and unmatched failures stay visible', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   const automatic = { sourceBranch: main, reason: 'individualCI' };
   store.insertEvents([
@@ -274,7 +274,7 @@ test('only a unique tested push hosts branch CI, and unmatched failures stay vis
 });
 
 test('a pipeline with a problem in one phase does not also headline its pass from another phase', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   store.insertEvents([
     pr('ready', 1, { previewCommit: 'preview' }),
@@ -295,7 +295,7 @@ test('a pipeline with a problem in one phase does not also headline its pass fro
 });
 
 test('a pipeline that passes a retry of its failed revision keeps the recovered outcome', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   store.insertEvents([
     pr('ready', 1, { previewCommit: 'preview' }),
@@ -319,7 +319,7 @@ test('a pipeline that passes a retry of its failed revision keeps the recovered 
 });
 
 test('a manual run alone cannot hide validation failure, but a verified landing retry can recover its pipeline', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   const landing = { sourceBranch: main };
   const result = () => store.queryActivity().items.find(item => item.id === 'merge')?.ciSummary?.results[0];
@@ -351,7 +351,7 @@ test('a manual run alone cannot hide validation failure, but a verified landing 
 });
 
 test('CI heads by revision and start evidence, and a pending retry keeps the last failure visible', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   const summary = () => store.queryActivity().items.find(item => item.id === 'ready')?.ciSummary?.results;
   store.insertEvents([
@@ -397,7 +397,7 @@ test('CI heads by revision and start evidence, and a pending retry keeps the las
 });
 
 test('prefers a live merge, adopts delayed landing SHA and leaves later pushes to that SHA visible', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   const landing = 'b'.repeat(40);
   store.insertEvents([
@@ -422,7 +422,7 @@ test('prefers a live merge, adopts delayed landing SHA and leaves later pushes t
 });
 
 test('a live draft transition after an import is shown once and a late build snapshot keeps the full failure group', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   store.saveRepo({ ...repo, id: 'two' });
   store.insertEvents([
@@ -447,7 +447,7 @@ test('a live draft transition after an import is shown once and a late build sna
 });
 
 test('an unverified failure does not claim recovery or mute a later verified regression', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   store.insertEvents([
     pr('ready', 1, { previewCommit: 'known' }),
@@ -465,7 +465,7 @@ test('an unverified failure does not claim recovery or mute a later verified reg
 });
 
 test('a pass on a known revision does not break deduplication or recovery on a subsequent unrecorded revision', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   store.insertEvents([
     pr('ready', 1, { previewCommit: 'known' }),
@@ -486,7 +486,7 @@ test('a pass on a known revision does not break deduplication or recovery on a s
 });
 
 test('first live approval after an imported baseline needs a recorded vote change', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   const reviewers = [{ name: 'Required', vote: 10, required: true }];
   store.insertEvents([
@@ -501,7 +501,7 @@ test('first live approval after an imported baseline needs a recorded vote chang
 });
 
 test('a PR already open before monitoring stays in Highlights until a live milestone or closure replaces it', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   store.insertEvents([
     { ...pr('open', 1, { sourceCommit: 'head' }), imported: true },
@@ -530,7 +530,7 @@ test('a PR already open before monitoring stays in Highlights until a live miles
 });
 
 test('a live new source commit moves one unread revision row to the newest snapshot of the open PR', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   store.insertEvents([
     { ...pr('base', 1, { sourceCommit: 'aaa' }), imported: true },
@@ -558,7 +558,7 @@ test('a live new source commit moves one unread revision row to the newest snaps
 });
 
 test('revisions stay quiet without a known source change, yield to milestones and retire with the PR', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   store.insertEvents([
     pr('unknown', 1, { pullRequestId: 1 }),
@@ -598,7 +598,7 @@ test('revisions stay quiet without a known source change, yield to milestones an
 });
 
 test('branch CI on the new source commit reports on the revision row, and a later approval takes over as host', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   const branch = { sourceBranch: feature, reason: 'individualCI' };
   const approved = [{ name: 'Required', vote: 10, required: true }];
@@ -627,7 +627,7 @@ test('branch CI on the new source commit reports on the revision row, and a late
 });
 
 test('branch CI of the one open PR on its source branch reports on the PR row against its source commit', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   const branch = { sourceBranch: feature, reason: 'individualCI' };
   store.insertEvents([
@@ -655,7 +655,7 @@ test('branch CI of the one open PR on its source branch reports on the PR row ag
 });
 
 test('branch CI does not link to a PR when its branch is ambiguous, forked or the default branch', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   const shared = 'refs/heads/shared';
   const forked = 'refs/heads/forked';
@@ -673,7 +673,7 @@ test('branch CI does not link to a PR when its branch is ambiguous, forked or th
 });
 
 test('a branch failure on an unknown revision does not mute the first failure on the PR source commit', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   const branch = { sourceBranch: feature, reason: 'individualCI' };
   store.insertEvents([
@@ -691,7 +691,7 @@ test('a branch failure on an unknown revision does not mute the first failure on
 });
 
 test('a pre-merge branch failure stays in history behind the landing result once the PR merges', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   const branch = { sourceBranch: feature, reason: 'individualCI' };
   store.insertEvents([
@@ -710,7 +710,7 @@ test('a pre-merge branch failure stays in history behind the landing result once
 });
 
 test('PR detail lists branch CI only while the PR was open', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   const branch = { sourceBranch: feature, reason: 'individualCI' };
   store.insertEvents([
@@ -726,7 +726,7 @@ test('PR detail lists branch CI only while the PR was open', () => {
 });
 
 test('Git Graph badges an open PR on its current source commit only', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   store.insertEvents([
     { ...pr('open-old-head', 1, { sourceCommit: 'aaa' }), imported: true },
@@ -753,7 +753,7 @@ const tagRun = (id: string, minute: number, name: string, revision: string, fiel
   run(id, minute, 9, 'failed', revision, { sourceBranch: `refs/tags/${name}`, reason: 'individualCI', ...fields });
 
 test('a failed run on a tag links to that tag row at its exact commit and keeps its own row', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   const commit = 'a'.repeat(40);
   store.insertEvents([
@@ -771,7 +771,7 @@ test('a failed run on a tag links to that tag row at its exact commit and keeps 
 });
 
 test('a failed tag run gets no tag link without one exact match', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   store.saveRepo({ ...repo, id: 'two', name: 'Two', azureId: 'b', webUrl: 'https://dev.azure.com/org/P/_git/Two' });
   store.insertEvents([
@@ -797,7 +797,7 @@ test('a failed tag run gets no tag link without one exact match', () => {
 });
 
 test('an annotated tag pushed without its commit links through the cached ref of that exact tag object', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   const ref = (name: string, objectId: string, peeledObjectId: string) => ({
     type: 'ref' as const,
@@ -821,7 +821,7 @@ test('an annotated tag pushed without its commit links through the cached ref of
 });
 
 test('a peeled commit cached after Highlights were read links the failed tag run on the next read', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   store.insertEvents([tagged('annotated', 1, 'v5.0.0', { newObjectId: 'b'.repeat(40) }), tagRun('41', 2, 'v5.0.0', 'c'.repeat(40))]);
   assert.equal(store.queryActivity().items.find(item => item.id === '41')?.ciHost, undefined);
@@ -832,7 +832,7 @@ test('a peeled commit cached after Highlights were read links the failed tag run
 });
 
 test('a tag replaced by another tag object at the same commit drops the link on the next read', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   const name = 'refs/tags/v6.0.0';
   const cache = (objectId: string) =>
@@ -846,7 +846,7 @@ test('a tag replaced by another tag object at the same commit drops the link on 
 });
 
 test('marking a row seen keeps a filtered Highlights cursor valid', () => {
-  const store = createStore(':memory:', { highlights: true });
+  const store = createStore();
   store.saveRepo(repo);
   store.insertEvents([push('first', 1, main, 'c'.repeat(40)), push('second', 2, main, 'd'.repeat(40))]);
   const page = store.queryActivity({ limit: 1, activityFilter: 'push' });

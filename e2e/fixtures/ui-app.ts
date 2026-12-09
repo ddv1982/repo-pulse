@@ -19,12 +19,8 @@ export async function selectActivityType(page: Page, label: string) {
   await page.getByRole('option', { name: label, exact: true }).click();
 }
 
-export async function setup(
-  t: TestContext,
-  demo = true,
-  { highlights = false, ...options }: { hasTouch?: boolean; highlights?: boolean; locale?: string } = {},
-) {
-  const app = await startTestApp(t, { demo, highlights });
+export async function setup(t: TestContext, demo = true, options: { hasTouch?: boolean; locale?: string } = {}) {
+  const app = await startTestApp(t, { demo });
   const page = await openPage(t, { colorScheme: 'light', consoleErrors: true, ...options });
   await page.goto(app.runtime.launchUrl);
   await expect(page.getByRole('link', { name: 'Repo Pulse', exact: true })).toBeVisible();
@@ -246,15 +242,12 @@ export async function multiDayFixture(t: TestContext, options: { colorScheme?: '
  * PR with a partially succeeded validation on an older revision and a mixed vote, an unread merged PR from a fork with
  * its linked push, a push with commits to load and failing branch CI after a listed new branch, a CI run with three
  * updates, a CI run on a pull request ref, a push that rewrote history, a merged PR with a long branch in the second
- * repository, and an imported row. The browser clock is fixed at MULTI_DAY_NOW. In highlights mode only the PR
- * milestones show, and the older validation counts as stale.
+ * repository, and an imported row. The browser clock is fixed at MULTI_DAY_NOW. Only the PR milestones show as
+ * rows, and the older validation counts as stale.
  */
-export async function awkwardFixture(
-  t: TestContext,
-  { colorScheme, highlights = false }: { colorScheme?: 'light' | 'dark'; highlights?: boolean } = {},
-) {
+export async function awkwardFixture(t: TestContext, { colorScheme }: { colorScheme?: 'light' | 'dark' } = {}) {
   // CI browsers run in en-US, whose 12-hour times are wider; the fixture uses it everywhere so layouts match.
-  const app = await setup(t, true, { highlights, locale: 'en-US' });
+  const app = await setup(t, true, { locale: 'en-US' });
   if (colorScheme) await app.page.emulateMedia({ colorScheme });
   for (const repo of app.runtime.store.listRepos()) app.runtime.store.removeRepo(repo.id);
   const organization = 'https://dev.azure.com/example';

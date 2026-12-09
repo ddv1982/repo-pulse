@@ -7,7 +7,7 @@ import { setup } from './fixtures/ui-app.ts';
 import { demo } from './fixtures/history-app.ts';
 
 test('Escape before the first state load does not throw', async t => {
-  const { runtime } = await startTestApp(t, { highlights: true });
+  const { runtime } = await startTestApp(t);
   const page = await openPage(t);
   const stateHeld = gate(t, 'first state read');
   await page.route('**/api/state', async route => {

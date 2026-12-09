@@ -13,8 +13,8 @@ const scenarios: { repositories: number; events: number; mixedRuns?: boolean }[]
 ];
 if (process.argv.includes('--large')) scenarios.push({ repositories: 12, events: 75000, mixedRuns: true });
 
-async function measure(scenario: (typeof scenarios)[number], highlights: boolean) {
-  const store = createStore(':memory:', { highlights });
+async function measure(scenario: (typeof scenarios)[number]) {
+  const store = createStore();
   const ids = Array.from({ length: scenario.repositories }, (_, index) => `repo-${index}`);
   // The measured reads use only the id and name.
   for (const id of ids) store.saveRepo({ id, name: id } as Repository);
@@ -75,7 +75,7 @@ async function measure(scenario: (typeof scenarios)[number], highlights: boolean
     },
   };
   try {
-    const result: Record<string, unknown> = { ...scenario, highlights, samples };
+    const result: Record<string, unknown> = { ...scenario, samples };
     for (const [name, work] of Object.entries(workloads)) {
       for (let warmup = 0; warmup < 3; warmup++) await work();
       const times = [];
@@ -96,4 +96,4 @@ async function measure(scenario: (typeof scenarios)[number], highlights: boolean
   }
 }
 
-for (const scenario of scenarios) for (const highlights of [true, false]) await measure(scenario, highlights);
+for (const scenario of scenarios) await measure(scenario);

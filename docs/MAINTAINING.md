@@ -179,7 +179,7 @@ Before changing wording or a default, agree one representative row with the owne
 
 ## Check local load
 
-Run `node scripts/measure-activity.ts` for synthetic local HTTP and SQLite timings. Each scenario runs in Highlights mode, which the app uses, and in the full-feed mode; `afterSeen` reads the first page right after one event's seen state changes. Add `--large` to include 75,000 events with both pushes and grouped builds. The script includes serialization and JSON parsing. It does not measure Azure or browser rendering.
+Run `node scripts/measure-activity.ts` for synthetic local HTTP and SQLite timings. `afterSeen` reads the first page right after one event's seen state changes. Add `--large` to include 75,000 events with both pushes and grouped builds. The script includes serialization and JSON parsing. It does not measure Azure or browser rendering.
 
 ## Check the Azure budget
 

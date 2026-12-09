@@ -366,7 +366,7 @@ test('a pending refresh leaves Activity details available', async t => {
 });
 
 test('a merged PR names a failing pipeline next to a passing one on its trouble line, and a passed retry reads as passed again', async t => {
-  const { page, runtime } = await setup(t, true, { highlights: true });
+  const { page, runtime } = await setup(t, true);
   const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
   const base = { repoId: 'demo-billing', branch: 'main', actor: 'Demo developer', observedAt: at(0) };
   const landed = 'c'.repeat(40);
