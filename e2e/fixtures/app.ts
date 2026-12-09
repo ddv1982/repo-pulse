@@ -143,11 +143,11 @@ async function saveFailure(t: TestContext, page: Page, pageFailed: boolean) {
 
 type Runtime = Awaited<ReturnType<typeof startApp>>;
 
-/** Starts the real app on its own data directory. The demo seed is the default; highlights are off. */
-export async function startTestApp(t: TestContext, { demo = true, highlights = false }: { demo?: boolean; highlights?: boolean } = {}) {
+/** Starts the real app on its own data directory. The demo seed is the default. */
+export async function startTestApp(t: TestContext, { demo = true }: { demo?: boolean } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'repo-pulse-e2e-'));
   defer(t, () => rm(directory, { recursive: true, force: true }));
-  const start = async () => rememberRuntime(await startApp({ demo, highlights, port: 0, dataDir: directory }));
+  const start = async () => rememberRuntime(await startApp({ demo, port: 0, dataDir: directory }));
   let runtime: Runtime = await start();
   let stopping: Promise<void> | undefined;
   const stop = () => (stopping ??= runtime.close());

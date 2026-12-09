@@ -47,13 +47,10 @@ test('a New branch detail reviews a rewritten tracking ref before switching, the
   await page.locator('#activity-filters-toggle').click();
   const search = page.getByRole('searchbox', { name: 'Search activity' });
   await search.fill('checkout-from-activity');
-  await page
-    .getByRole('button', {
-      name: branch,
-      exact: true,
-      description: `repository ${repo.name} · pushed by Test · First seen remotely; creation time not supplied`,
-    })
-    .click();
+  // Activity lists no new branch as a row; its detail stays reachable by link.
+  await page.goto(`${url}/#event/new-topic`);
+  await expect(page.getByRole('heading', { name: `New branch · ${branch}`, exact: true })).toBeVisible();
+  await expect(page.getByRole('main')).toContainText('First seen remotely; creation time not supplied');
   await page.getByRole('button', { name: `Switch to ${branch}…` }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText(`Switch to ${branch}?`);

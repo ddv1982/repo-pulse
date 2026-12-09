@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
-import { fetch, setup, groupedFixture } from './fixtures/ui-app.ts';
+import { fetch, mainPush, setup, groupedFixture } from './fixtures/ui-app.ts';
 import { capture, defer, gate } from './fixtures/app.ts';
 import { demo, isSeen } from './fixtures/history-app.ts';
 import type { ActivityEvent } from '../src/activity.ts';
@@ -32,21 +32,21 @@ test('the row Seen toggle keeps keyboard focus and shows state without a status 
   await expect(seen).toHaveAttribute('aria-pressed', 'false');
   await expect(seen).toBeFocused();
 
-  // A draft PR gets the unread marker and loses it once seen.
+  // A PR ready for review gets the unread marker and loses it once seen.
   runtime.store.insertEvents([
     {
-      id: 'live-draft',
+      id: 'live-ready',
       repoId: 'demo-orders',
       kind: 'pr',
-      branch: 'feature/draft',
-      title: 'Draft work',
+      branch: 'feature/ready',
+      title: 'Ready work',
       time: new Date().toISOString(),
-      data: { status: 'active', isDraft: true },
+      data: { status: 'active' },
     },
   ]);
   await page.reload();
-  const draft = page.locator('li[data-event-id="live-draft"]');
-  await expect(draft).toHaveClass(/\btone-neutral\b/);
+  const draft = page.locator('li[data-event-id="live-ready"]');
+  await expect(draft).toHaveClass(/\btone-info\b/);
   // The marker is the flat unread tint; while the tree shows there is no left bar.
   const tinted = () =>
     draft.evaluate(row => getComputedStyle(row).backgroundColor !== getComputedStyle(row.closest('.card')!).backgroundColor);
@@ -68,7 +68,7 @@ test('repo subset acknowledgement preserves hidden/incoming events and survives 
   await page.locator('[data-scope-repo="demo-orders"]').uncheck();
   await page.locator('[data-scope-repo="demo-shared"]').uncheck();
   await page.keyboard.press('Escape');
-  await expect(page.locator('li[data-event-id].new')).toHaveCount(2);
+  await expect(page.locator('li[data-event-id].new')).toHaveCount(1);
   let incoming: { id: string } | undefined;
   await page.route(
     '**/api/ack',
@@ -83,54 +83,45 @@ test('repo subset acknowledgement preserves hidden/incoming events and survives 
     },
     { times: 1 },
   );
-  await page.getByRole('button', { name: 'Mark all matching seen (2)', exact: true }).click();
+  await page.getByRole('button', { name: 'Mark all matching seen (1)', exact: true }).click();
   await expect(page.getByRole('dialog')).not.toBeVisible();
   await expect(page.locator('.feed-actions button')).toHaveCount(0);
-  assert.ok(
-    app.runtime.store
-      .listEvents()
-      .filter(event => event.repoId === 'demo-billing')
-      .every(event => event.seen),
-  );
+  // Only what Activity lists is marked: the billing push to a feature branch is not listed and stays unread.
+  const billingSeen = () => ['demo-pr-1', 'demo-push-1'].map(id => app.runtime.store.getEvent(id)?.seen);
+  assert.deepEqual(billingSeen(), [true, false]);
   assert.ok(incoming);
   assert.equal(app.runtime.store.getEvent(incoming.id)?.seen, false);
-  assert.equal(app.runtime.store.getEvent('demo-branch-1')?.seen, false);
+  assert.equal(app.runtime.store.getEvent('demo-build-1')?.seen, false);
   await app.restart();
-  assert.ok(
-    app.runtime.store
-      .listEvents()
-      .filter(event => event.repoId === 'demo-billing')
-      .every(event => event.seen),
-  );
+  assert.deepEqual(billingSeen(), [true, false]);
   assert.equal(app.runtime.store.getEvent(incoming.id)?.seen, false);
-  await page.locator('li[data-event-id="demo-branch-1"] .feed-title').click();
-  await expect(page.getByRole('heading', { name: 'hotfix/2026.11-dose-rounding' })).toBeVisible();
-  assert.equal((await (await fetch(app.runtime.url + '/api/activity/demo-branch-1')).json()).event.seen, false);
+  await page.locator('li[data-event-id="demo-build-1"] .feed-title').click();
+  await expect(page.getByRole('heading', { name: 'orders-api CI' })).toBeVisible();
+  assert.equal((await (await fetch(app.runtime.url + '/api/activity/demo-build-1')).json()).event.seen, false);
 });
 
 test('build transitions group into one item and exact acknowledgement leaves a later result new', async t => {
   const { page, runtime, event } = await groupedFixture(t);
   await expect(page.getByRole('region', { name: 'Activity summary' })).toContainText('1 new item · 2 updates');
-  await expect(page.locator('[data-summary-kind="CI runs"]')).toContainText('1 running');
+  await expect(page.locator('[data-summary-kind="CI runs"]')).toContainText('1 failed');
   await expect(page.locator('.cell .val.zero')).toHaveCount(3);
-  await expect(page.locator('li.row .kind')).toHaveText('CI running');
+  await expect(page.locator('li.row .kind')).toHaveText('CI failed');
   await expect(page.locator('li.row .feed-title .title')).toHaveText('Orders CI 2 new');
   await page.getByRole('button', { name: '2 updates', exact: true }).click();
   await expect(page.locator('.trail li')).toHaveCount(2);
   await page.route(
     '**/api/ack',
     async route => {
-      const result = event('build-succeeded', 'completed', 0);
-      runtime.store.insertEvents([{ ...result, data: { ...result.data, result: 'succeeded' } }]);
+      runtime.store.insertEvents([event('build-partial', 'completed', 0, 'partiallySucceeded')]);
       await route.continue();
     },
     { times: 1 },
   );
   await page.getByRole('button', { name: 'Mark all seen (2)', exact: true }).click();
-  await expect(page.locator('li.row .kind')).toHaveText('CI succeeded');
+  await expect(page.locator('li.row .kind')).toHaveText('CI partially succeeded');
   assert.equal(runtime.store.listEvents().find(item => item.id === 'build-queued')?.seen, true);
-  assert.equal(runtime.store.listEvents().find(item => item.id === 'build-running')?.seen, true);
-  assert.equal(runtime.store.listEvents().find(item => item.id === 'build-succeeded')?.seen, false);
+  assert.equal(runtime.store.listEvents().find(item => item.id === 'build-failed')?.seen, true);
+  assert.equal(runtime.store.listEvents().find(item => item.id === 'build-partial')?.seen, false);
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Activity summary' })).toContainText('3 updates');
   assert.equal(runtime.store.listEvents({ unseen: true }).length, 3);
@@ -138,10 +129,10 @@ test('build transitions group into one item and exact acknowledgement leaves a l
 
 test('filtered group marks only shown matching updates while the hidden transition stays unseen', async t => {
   const { page, runtime } = await groupedFixture(t);
-  await page.getByRole('searchbox', { name: 'Search activity' }).fill('Running');
+  await page.getByRole('searchbox', { name: 'Search activity' }).fill('Failed');
   await page.getByRole('button', { name: 'Mark all matching seen (1)', exact: true }).click();
   await expect(page.locator('.feed-actions button')).toHaveCount(0);
-  assert.equal(runtime.store.listEvents().find(item => item.id === 'build-running')?.seen, true);
+  assert.equal(runtime.store.listEvents().find(item => item.id === 'build-failed')?.seen, true);
   assert.equal(runtime.store.listEvents().find(item => item.id === 'build-queued')?.seen, false);
 });
 
@@ -153,6 +144,7 @@ test('mark all matching clears the confirmed unread snapshot across pages and un
     kind: 'push',
     title,
     time: new Date().toISOString(),
+    data: mainPush(id),
   });
   const matching = Array.from({ length: 60 }, (_, i) => make(`snapshot-${i}`));
   runtime.store.insertEvents([...matching, make('other-repo', 'demo-billing'), make('other-search', 'demo-orders', 'Different push')]);
@@ -186,6 +178,8 @@ test('mark all matching uses the rendered repository scope when another reposito
   const shared = runtime.store.listRepos().find(repo => repo.id === 'demo-shared');
   assert.ok(shared);
   runtime.store.saveRepo({ ...shared, disabled: true });
+  // The disabled repository has unread activity of its own.
+  runtime.store.acknowledge(['demo-pr-2'], false);
   await page.goto(runtime.url + '/#activity/unread');
   await expect(page.getByRole('button', { name: 'All 2 repositories' })).toBeVisible();
   await page.locator('details[data-group="activity"] > summary').click();
@@ -202,33 +196,12 @@ test('mark all matching uses the rendered repository scope when another reposito
   assert.ok(sharedIds.every(id => !isSeen(runtime.store, id)));
 });
 
-test('detail opened from a type filter only acknowledges the matching member', async t => {
-  const { runtime, page } = await demo(t);
-  const ref = { name: 'refs/heads/topic', oldObjectId: 'a'.repeat(40), newObjectId: '0'.repeat(40) };
-  const base = { repoId: 'demo-orders', branch: 'topic', time: new Date().toISOString() };
-  runtime.store.insertEvents([
-    { ...base, id: 'paired-push', kind: 'push', title: 'Cleanup push', data: { pushId: 10001, refUpdates: [ref], commits: [] } },
-    { ...base, id: 'paired-deletion', kind: 'branch-deleted', title: 'Branch deleted', data: { pushId: 10001, ...ref } },
-  ]);
-  assert.equal(runtime.store.getEventGroup('paired-push').length, 2);
-  await page.goto(runtime.url + '/#activity/unread');
-  await page.getByRole('button', { name: /^Activity type:/ }).click();
-  await page.getByRole('option', { name: 'Push', exact: true }).click();
-  await page.getByRole('button', { name: /^Cleanup push/ }).click();
-  const mark = page.getByRole('button', { name: 'Mark seen', exact: true });
-  await expect(mark).toHaveAttribute('data-event-ids', JSON.stringify(['paired-push']));
-  await mark.click();
-  await expect(page.getByText('1 update marked seen.')).toBeVisible();
-  assert.equal(isSeen(runtime.store, 'paired-push'), true);
-  assert.equal(isSeen(runtime.store, 'paired-deletion'), false);
-});
-
 test('undo tracks the successful seen write even if the following refresh fails', async t => {
   const { runtime, page } = await demo(t);
   const base = { repoId: 'demo-orders', kind: 'push', time: new Date().toISOString() } satisfies Partial<ActivityEvent>;
   runtime.store.insertEvents([
-    { ...base, id: 'seen-earlier', title: 'Earlier push' },
-    { ...base, id: 'seen-later', title: 'Later push' },
+    { ...base, id: 'seen-earlier', title: 'Earlier push', data: mainPush('seen-earlier') },
+    { ...base, id: 'seen-later', title: 'Later push', data: mainPush('seen-later') },
   ]);
   await page.goto(runtime.url + '/#activity/unread');
   const rowAction = (id: string) => page.locator(`li[data-event-id="${id}"] [data-action="ack-item"]`);
@@ -256,7 +229,7 @@ for (const undo of [false, true]) {
       kind: 'build',
       title: 'Batch test build',
       time: new Date(Date.now() + index).toISOString(),
-      data: { buildId: 87651, status: 'inProgress' },
+      data: { buildId: 87651, status: 'completed', result: 'failed' },
     }));
     runtime.store.insertEvents(events);
     await page.goto(runtime.url + '/#activity/unread');
@@ -304,7 +277,7 @@ test('one long build history keeps every constituent and acknowledges explicit b
     observedAt: new Date(time).toISOString(),
     seen: false,
     imported: false,
-    data: { buildId: 7000, status: 'inProgress', sourceVersion: 'abcdef123456' },
+    data: { buildId: 7000, status: 'completed', result: 'failed', sourceVersion: 'abcdef123456' },
   });
   runtime.store.insertEvents(Array.from({ length: 1050 }, (_, index) => event(index, beginning + index)));
   const batches: { ids: string[] }[] = [];
@@ -376,34 +349,34 @@ test('Unread only filters a grouped run by the status it shows and acknowledges 
   const time = new Date(Date.now() + 1000).toISOString();
   runtime.store.insertEvents([
     {
-      id: 'scope-running',
+      id: 'scope-failed',
       repoId: 'demo-orders',
       kind: 'build',
       title: 'Status scope run',
       time,
-      data: { buildId: 460, status: 'inProgress' },
+      data: { buildId: 460, status: 'completed', result: 'failed' },
     },
     {
-      id: 'scope-succeeded',
+      id: 'scope-partial',
       repoId: 'demo-orders',
       kind: 'build',
       title: 'Status scope run',
       time,
       seen: true,
       observedAt: new Date(Date.now() + 2000).toISOString(),
-      data: { buildId: 460, status: 'completed', result: 'succeeded' },
+      data: { buildId: 460, status: 'completed', result: 'partiallySucceeded' },
     },
   ]);
   await page.goto(runtime.url + '/#activity/unread');
-  await expect(page.locator('li[data-event-id="scope-succeeded"] .kind')).toHaveText('CI succeeded');
+  await expect(page.locator('li[data-event-id="scope-partial"] .kind')).toHaveText('CI partially succeeded');
   const toggle = page.getByRole('button', { name: /^Activity type:/ });
   await toggle.click();
-  await page.getByRole('option', { name: 'Succeeded', exact: true }).click();
+  await page.getByRole('option', { name: 'Partially succeeded', exact: true }).click();
   await expect(page.locator('li.row')).toHaveCount(1);
   await page.getByRole('button', { name: 'Mark all matching seen (1)', exact: true }).click();
   await expect(page.locator('li.row')).toHaveCount(0);
-  assert.equal(isSeen(runtime.store, 'scope-running'), true);
-  assert.equal(isSeen(runtime.store, 'demo-branch-1'), false);
+  assert.equal(isSeen(runtime.store, 'scope-failed'), true);
+  assert.equal(isSeen(runtime.store, 'demo-pr-1'), false);
 });
 
 test('People detail only acknowledges the updates that matched the originating row', async t => {
@@ -411,7 +384,13 @@ test('People detail only acknowledges the updates that matched the originating r
   const common = { repoId: 'demo-orders', kind: 'build', time: new Date().toISOString() } satisfies Partial<ActivityEvent>;
   runtime.store.insertEvents([
     { ...common, id: 'alice-build', actor: 'Alice Example', title: 'Alice run', data: { buildId: 18001, status: 'queued' } },
-    { ...common, id: 'other-build', actor: 'Chris Example', title: 'Chris run', data: { buildId: 18001, status: 'completed' } },
+    {
+      ...common,
+      id: 'other-build',
+      actor: 'Chris Example',
+      title: 'Chris run',
+      data: { buildId: 18001, status: 'completed', result: 'failed' },
+    },
   ]);
   await page.goto(runtime.url + '/#activity');
   await page.getByRole('searchbox', { name: 'Search activity' }).fill('people:Alice Example');
@@ -435,8 +414,9 @@ test('an unread backlog beyond the shown rows is confirmed with its count below 
       repoId: 'demo-orders',
       kind: 'push',
       title: `Backlog push ${index}`,
-      branch: `feature/backlog-${index}`,
+      branch: 'main',
       time: new Date(Date.now() - index * 60000).toISOString(),
+      data: mainPush(`backlog-${index}`),
     })),
   );
   await page.goto(runtime.url + '/#activity/unread');
@@ -461,8 +441,9 @@ test('after the newest rows are marked seen, one catch-up action clears the olde
     repoId: 'demo-orders',
     kind: 'push',
     title: id,
-    branch: `feature/${id}`,
+    branch: 'main',
     time: new Date(now - minutesAgo * 60000).toISOString(),
+    data: mainPush(id),
   });
   const newer = Array.from({ length: 53 }, (_, i) => push(`newer-${i}`, i));
   const older = Array.from({ length: 235 }, (_, i) => push(`older-${i}`, 60 + i));

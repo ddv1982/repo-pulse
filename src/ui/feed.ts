@@ -32,8 +32,6 @@ import { currentActivityFilters, isSavedFilterModified, renderSavedFilters } fro
 import { mergeEvidenceBadge } from './merge-evidence.ts';
 import { buildActivityTree, type ActivityTree } from '../activity-tree.ts';
 import { forkText, renderTreeCell, renderTreePassThrough, treeLegend } from './activity-tree.ts';
-import { linkedMergePushes } from './linked-pushes.ts';
-import { linkedTagBuilds } from './linked-tag-builds.ts';
 import type { PageState } from './refresh.ts';
 import type { ActivityItem } from '../activity.ts';
 import { renderCommits, type CommitsView } from './activity-detail.ts';
@@ -91,13 +89,6 @@ function renderActor(record: ActivityItem) {
   const actor = activityActor(record);
   if (!actor) return emptyHtml;
   return html`<span class="ref-actor">${actor === 'Unknown' ? emptyHtml : html`${actorRoles[record.kind]} `}<span class="actor">${actor}</span></span>`;
-}
-
-/** Who and when, for a run nested in another row. The day header above the row names the day of `rowTime`. */
-function renderMeta(record: ActivityItem, rowTime: ActivityItem['time']) {
-  const actor = activityActor(record);
-  const role = actor && actor !== 'Unknown' ? `${actorRoles[record.kind]} ` : '';
-  return html`<div class="help event-meta">${actor ? html`${role}<span class="actor">${actor}</span> · ` : emptyHtml}<time datetime="${record.time}" title="${fullDateTime(record.time)}">${timeInRow(record.time, rowTime)}</time></div>`;
 }
 
 const ciPhase = (run: import('../activity.ts').RelatedCi) =>
@@ -218,37 +209,12 @@ function panelToken(panelId: string, groupId: string, groups: Groups, label: Saf
   return html`<button type="button" class="ghost sm token${unread ? ' unread' : ''}" id="${panelId}-token" ${action('toggle-group')} aria-controls="${panelId}" aria-expanded="${groups.get(groupId) ?? false}">${label}<span aria-hidden="true"> ›</span></button>`;
 }
 
-/** A linked push or tag build: its line 3 token and the panel the token opens. */
-function linkedEvent(record: ActivityItem, related: ActivityItem, groups: Groups) {
-  const groupId = `linked-${related.kind}-${record.groupKey}`;
-  const panelId = `linked-${record.groupKey}`;
-  const build = related.kind === 'build';
-  const token = build
-    ? panelToken(panelId, groupId, groups, html`CI succeeded ${ciTime(related.time, true, record.time)}`)
-    : panelToken(panelId, groupId, groups, `Linked push${related.unseen ? ' · unread' : ''}`, related.unseen);
-  const content = build
-    ? html`<button class="ghost sm" type="button" ${action('detail')} data-event-id="${related.id}">${activityTitle(related)}</button>
-        ${renderMeta(related, record.time)}${azureLink(related.url, 'Build in Azure ↗')}`
-    : html`<button class="ghost sm" type="button" ${action('detail')} data-event-id="${related.id}">View push to ${activityRef(related).branch}</button>`;
-  return {
-    token,
-    panel: html`<details class="linked-event linked-panel" id="${panelId}" ${disclosure(groups, groupId)}><summary hidden></summary>${content}</details>`,
-  };
-}
-
 /**
- * Line 3 and the panels under it. Line 3 holds tokens of one shape in a fixed order: the update trail, a linked push or
- * tag build, where the branch or PR started (plain text), and Load commits. It is left out when it has none. The panels
+ * Line 3 and the panels under it. Line 3 holds tokens of one shape in a fixed order: the update trail, where the branch
+ * or PR started (plain text), and Load commits. It is left out when it has none. The panels
  * follow in the same order, after the run list the CI count opens.
  */
-function renderExtra(
-  record: ActivityItem,
-  origins: string[],
-  ciRuns: SafeHtml,
-  groups: Groups,
-  related?: ActivityItem,
-  commits?: CommitsView,
-) {
+function renderExtra(record: ActivityItem, origins: string[], ciRuns: SafeHtml, groups: Groups, commits?: CommitsView) {
   const tokens: SafeHtml[] = [];
   const panels: SafeHtml[] = [ciRuns];
   const updates = record.events.filter(event => record.kind === 'build' || event.kind !== 'build');
@@ -256,11 +222,6 @@ function renderExtra(
     const panelId = `trail-${record.groupKey}`;
     tokens.push(panelToken(panelId, `activity-${record.groupKey}`, groups, `${updates.length} updates`, true));
     panels.push(renderTrail({ ...record, events: updates }, { groups, id: panelId }));
-  }
-  if (related) {
-    const { token, panel } = linkedEvent(record, related, groups);
-    tokens.push(token);
-    panels.push(panel);
   }
   tokens.push(...origins.map(text => html`<span class="token plain event-origin">${icons.branch}<span>${text}</span></span>`));
   const pushId = record.kind === 'push' ? (record.data?.pushId ?? record.data?.push?.pushId) : undefined;
@@ -494,28 +455,23 @@ function row(
   tree: import('../activity-tree.ts').TreeRow | undefined,
   showRepo: boolean,
   groups: Groups,
-  related?: ActivityItem,
   commits?: CommitsView,
 ) {
   const repo = state.enabledRepos.find(item => item.id === record.repoId);
   const tone = activityTone(record);
   const failed = record.kind === 'build' && buildState(record).tone === 'crit';
-  const push = related?.kind === 'push' ? related : undefined;
-  const ids = JSON.stringify([...record.eventIds, ...(related?.eventIds ?? [])]);
-  const unseen = [...record.unseenIds, ...(push?.unseenIds ?? [])];
+  const ids = JSON.stringify(record.eventIds);
+  const unseen = record.unseenIds;
   const unseenIds = JSON.stringify(unseen);
-  const ackIds = record.unseen
-    ? unseenIds
-    : JSON.stringify([...record.events, ...(push?.events ?? [])].filter(event => !event.imported).map(event => event.id));
-  const ackLinkedPush = push && (!record.unseen || push.unseen);
+  const ackIds = record.unseen ? unseenIds : JSON.stringify(record.events.filter(event => !event.imported).map(event => event.id));
   const fullTitle = activityTitle(record);
   const title = rowTitle(record, fullTitle, commits);
   const { facts, votes, origins } = rowFacts(record, title, showRepo ? repo?.name || 'Unknown repository' : '', tree, groups);
   const ci = relatedCi(record, groups);
   return html`<li class="${['row', failed ? 'crit' : '', record.unseen ? 'new' : '', `tone-${tone}`].filter(Boolean).join(' ')}" id="row-${record.groupKey}" data-event-id="${record.id}" data-event-ids="${ids}" data-group-key="${record.groupKey}" data-unseen-ids="${unseenIds}">${tree ? renderTreeCell(tree, tone) : emptyHtml}
     <div class="status">${renderKind(record, tone)} ${ci.count}</div>
-    <div class="subject"><div class="row-head"><button class="feed-title" type="button" ${action('detail')} data-event-id="${record.id}" ${facts === emptyHtml ? emptyHtml : html`aria-describedby="facts-${record.groupKey}"`}><span class="title">${renderTitle(record, title)}${unseen.length > 1 ? html` <span class="pill u new-count">${unseen.length} new</span>` : emptyHtml}</span></button>${facts}</div>${votes}${ci.trouble}${renderExtra(record, origins, ci.runs, groups, related, commits)}</div>
-    ${renderRowActions(record, fullTitle, ackIds, Boolean(ackLinkedPush))}</li>`;
+    <div class="subject"><div class="row-head"><button class="feed-title" type="button" ${action('detail')} data-event-id="${record.id}" ${facts === emptyHtml ? emptyHtml : html`aria-describedby="facts-${record.groupKey}"`}><span class="title">${renderTitle(record, title)}${unseen.length > 1 ? html` <span class="pill u new-count">${unseen.length} new</span>` : emptyHtml}</span></button>${facts}</div>${votes}${ci.trouble}${renderExtra(record, origins, ci.runs, groups, commits)}</div>
+    ${renderRowActions(record, fullTitle, ackIds)}</li>`;
 }
 
 /** An invisible copy of a control a row lacks, so that times line up across rows with and without it. */
@@ -526,12 +482,12 @@ const SEEN_SLOT = html`<span class="ghost sm seen-toggle-slot slot" aria-hidden=
  * The right cell: the row's clock time, its Azure link and its Seen toggle. Imported rows have no Seen toggle. A
  * missing link or toggle leaves its space, so times line up.
  */
-function renderRowActions(record: ActivityItem, fullTitle: string, ackIds: string, ackLinkedPush: boolean) {
+function renderRowActions(record: ActivityItem, fullTitle: string, ackIds: string) {
   const azure = azureLink(record.url);
   const time = displayTime(record);
   const dateTime = record.ciUpdateTime === undefined ? record.time : new Date(record.ciUpdateTime).toISOString();
   const label = `${record.ciUpdateTime === undefined ? '' : 'CI update · '}${fullDateTime(time)}`;
-  return html`<div class="rowact"><time class="row-time" datetime="${dateTime}" title="${label}">${record.ciUpdateTime === undefined ? '' : 'CI '}${timeInRow(time, time)}</time>${azure === emptyHtml ? AZURE_SLOT : azure}${record.imported ? SEEN_SLOT : html`<button class="ghost sm seen-toggle" type="button" id="seen-${record.groupKey}" ${action('ack-item')} data-event-id="${record.id}" data-mark-seen="${record.unseen}" data-event-ids="${ackIds}" aria-pressed="${!record.unseen}" aria-label="Seen: ${fullTitle}${ackLinkedPush ? ' and linked push' : ''}">${icons.seenBox}<span class="seen-label">Seen</span></button>`}</div>`;
+  return html`<div class="rowact"><time class="row-time" datetime="${dateTime}" title="${label}">${record.ciUpdateTime === undefined ? '' : 'CI '}${timeInRow(time, time)}</time>${azure === emptyHtml ? AZURE_SLOT : azure}${record.imported ? SEEN_SLOT : html`<button class="ghost sm seen-toggle" type="button" id="seen-${record.groupKey}" ${action('ack-item')} data-event-id="${record.id}" data-mark-seen="${record.unseen}" data-event-ids="${ackIds}" aria-pressed="${!record.unseen}" aria-label="Seen: ${fullTitle}">${icons.seenBox}<span class="seen-label">Seen</span></button>`}</div>`;
 }
 
 /**
@@ -565,7 +521,6 @@ function group(
     description = '',
     tree,
     showRepo,
-    linked,
     feedCommits,
     groups,
   }: {
@@ -574,16 +529,15 @@ function group(
     description?: string;
     tree?: import('../activity-tree.ts').ActivityTree;
     showRepo: boolean;
-    linked: Map<string, ActivityItem>;
     feedCommits: ReadonlyMap<string, CommitsView> | undefined;
   },
 ) {
   if (!records.length) return emptyHtml;
   const days = rowDays(records);
-  return html`<section class="group"><details ${disclosure(groups, id, open)}><summary ${action('toggle-group')} class="ghead">${title} <span class="pill u">${records.length + linked.size + records.reduce((total, record) => total + (record.foldedCi ?? 0), 0)}</span><span class="note">${description}</span></summary><ul class="rows${tree ? ' with-tree' : ''}" ${tree ? html`data-tree-lanes="${tree.width}"` : emptyHtml}>${records.map(
+  return html`<section class="group"><details ${disclosure(groups, id, open)}><summary ${action('toggle-group')} class="ghead">${title} <span class="pill u">${records.length}</span><span class="note">${description}</span></summary><ul class="rows${tree ? ' with-tree' : ''}" ${tree ? html`data-tree-lanes="${tree.width}"` : emptyHtml}>${records.map(
     (record, index) => {
       const day = days[index];
-      return html`${day ? dayHeader(id, day, record, tree?.rows[index]) : emptyHtml}${row(record, state, tree?.rows[index], showRepo, groups, linked.get(record.id), feedCommits?.get(record.id))}`;
+      return html`${day ? dayHeader(id, day, record, tree?.rows[index]) : emptyHtml}${row(record, state, tree?.rows[index], showRepo, groups, feedCommits?.get(record.id))}`;
     },
   )}</ul></details></section>`;
 }
@@ -602,31 +556,16 @@ function historyGroups(
   feedCommits: ReadonlyMap<string, CommitsView> | undefined,
   groups: Groups,
 ) {
-  const recorded = historyRows(
-    records.filter(record => !record.imported),
-    hasQuery,
-  );
-  const imported = historyRows(
-    records.filter(record => record.imported),
-    hasQuery,
-  );
+  const recorded = records.filter(record => !record.imported);
+  const imported = records.filter(record => record.imported);
   const defaultBranches = new Map(state.enabledRepos.flatMap(repo => (repo.defaultBranch ? [[repo.id, repo.defaultBranch]] : [])));
-  const recordedTree = buildActivityTree(recorded.items, { defaultBranches });
-  const importedTree = buildActivityTree(imported.items, { defaultBranches });
+  const recordedTree = buildActivityTree(recorded, { defaultBranches });
+  const importedTree = buildActivityTree(imported, { defaultBranches });
   const width = Math.max(recordedTree.width, importedTree.width);
   return {
-    content: html`${group(ACTIVITY_GROUP, 'Activity', recorded.items, state, { tree: { ...recordedTree, width }, showRepo, feedCommits, groups, linked: recorded.linked })}${group(IMPORTED_GROUP, 'Imported history', imported.items, state, { groups, open: hasQuery || !recorded.items.length, description: 'Captured before monitoring started', tree: { ...importedTree, width }, showRepo, feedCommits, linked: imported.linked })}`,
+    content: html`${group(ACTIVITY_GROUP, 'Activity', recorded, state, { tree: { ...recordedTree, width }, showRepo, feedCommits, groups })}${group(IMPORTED_GROUP, 'Imported history', imported, state, { groups, open: hasQuery || !recorded.length, description: 'Captured before monitoring started', tree: { ...importedTree, width }, showRepo, feedCommits })}`,
     legend: hasTreeLegend(recordedTree) || hasTreeLegend(importedTree),
   };
-}
-
-function historyRows(records: ActivityItem[], hasQuery: boolean) {
-  const linked =
-    hasQuery || records.some(record => record.highlight)
-      ? new Map<string, ActivityItem>()
-      : new Map([...linkedMergePushes(records), ...linkedTagBuilds(records)]);
-  const nestedIds = new Set([...linked.values()].map(push => push.id));
-  return { items: records.filter(record => !nestedIds.has(record.id)), linked };
 }
 
 /**
@@ -705,5 +644,5 @@ export function renderFeed(state: PageState, ui: FeedView & { savedFilterId: str
     shown.map(repo => repo.id),
   );
   return html`<h1 class="sr">Activity</h1>${renderSummary(records, state, ui, partial, firstSync)}${statusBanner(state, attention)}${filterControls(ui, state)}
-    <section class="card feed" aria-label="Repository activity">${bulk === emptyHtml && !legend ? emptyHtml : html`<div class="feed-top">${bulk === emptyHtml ? emptyHtml : html`<div class="feed-actions">${bulk}</div>`}${legend ? treeLegend(ui.groups) : emptyHtml}</div>`}${records.length ? content : html`<div class="empty"><p class="big">${state.activity.loading ? 'Loading activity…' : state.activity.error ? 'Activity could not load' : emptyMessage}</p>${emptyHint ? html`<p class="dim">${emptyHint}</p>` : emptyHtml}${state.activity.error ? html`<button class="btn sm" type="button" ${action('retry-activity')}>Try again</button>` : emptyHtml}</div>`}${state.activity.nextCursor ? html`<div class="foot"><button class="btn" type="button" ${action('load-more-activity')}>Load more</button><span>Showing ${records.reduce((total, record) => total + 1 + (record.foldedCi ?? 0), 0)} of ${state.activity.total} recorded items.</span></div>` : emptyHtml}</section>`;
+    <section class="card feed" aria-label="Repository activity">${bulk === emptyHtml && !legend ? emptyHtml : html`<div class="feed-top">${bulk === emptyHtml ? emptyHtml : html`<div class="feed-actions">${bulk}</div>`}${legend ? treeLegend(ui.groups) : emptyHtml}</div>`}${records.length ? content : html`<div class="empty"><p class="big">${state.activity.loading ? 'Loading activity…' : state.activity.error ? 'Activity could not load' : emptyMessage}</p>${emptyHint ? html`<p class="dim">${emptyHint}</p>` : emptyHtml}${state.activity.error ? html`<button class="btn sm" type="button" ${action('retry-activity')}>Try again</button>` : emptyHtml}</div>`}${state.activity.nextCursor ? html`<div class="foot"><button class="btn" type="button" ${action('load-more-activity')}>Load more</button><span>Showing ${records.length} of ${state.activity.total} recorded items.</span></div>` : emptyHtml}</section>`;
 }

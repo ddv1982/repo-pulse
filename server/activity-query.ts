@@ -1,7 +1,5 @@
 import { createHash } from 'node:crypto';
-import { applyCiSummary, ciAttempt, type CiAttempt } from './activity-ci-summary.ts';
 import { activityHighlights, attachHighlights } from './activity-highlights.ts';
-import { activityCi } from './activity-ci.ts';
 import { matchesPeople } from './activity-people.ts';
 import { PEOPLE_LIMIT_MESSAGE, foldSearchText, mayMatchNames, nameTerms, parseSearchTerms, peopleNames } from '../src/search-terms.ts';
 import { projectActivity } from '../src/activity.ts';
@@ -132,19 +130,19 @@ function highlightScope(
   needles: string[],
   names: string[],
   filter: ActivityFilter,
-  highlights: ReturnType<typeof activityHighlights> | undefined,
+  highlights: ReturnType<typeof activityHighlights>,
 ) {
   const ciFilter = (filter.type === 'kind' && filter.id === 'build') || filter.type === 'status';
-  const ids = highlights && [...highlights.keys()];
-  if (highlights && ids && ciFilter) {
+  const ids = [...highlights.keys()];
+  if (ciFilter) {
     for (const { ci } of highlights.values()) for (const run of ci ?? []) ids.push(run.id);
   }
   const scope = memberScope(through, selected, needles, names, ids);
-  if (highlights && filter.type === 'all' && !needles.length && !names.length) {
+  if (filter.type === 'all' && !needles.length && !names.length) {
     const folds = ciFolds(highlights);
     if (folds.size) scope.folds = folds;
   }
-  if (highlights && filter.type === 'kind' && filter.id === 'push') {
+  if (filter.type === 'kind' && filter.id === 'push') {
     scope.scope += ' AND m.event_id IN (SELECT value FROM json_each(?))';
     scope.params.push(JSON.stringify([...highlights.keys()]));
   }
@@ -185,20 +183,12 @@ function matchedScope({ scope, params, people, folds }: MemberScope, filter: Act
 /**
  * One statement returns the page of groups (plus one to detect more), per-kind counts and, on the first page, filter choices.
  */
-function pageQuery(
-  member: MemberScope,
-  filter: ActivityFilter,
-  view: string,
-  position: Position | undefined,
-  pageSize: number,
-  foldCi: boolean,
-) {
+function pageQuery(member: MemberScope, filter: ActivityFilter, view: string, position: Position | undefined, pageSize: number) {
   const { sql: cte, params } = matchedScope(member, filter, view);
   const rawKind = filter.type === 'kind';
   const visible = view === 'new' ? 'WHERE unseen>0' : '';
   const after = position?.after;
   const boundary = after ? 'AND (time, observed, key) < (?, ?, ?)' : '';
-  const visibleRows = foldCi ? 'key NOT IN (SELECT run_key FROM ci_links WHERE folded)' : '1';
   const originalCi = member.folds
     ? `, original_ci AS (
     SELECT event_id,original_key AS group_key,kind,time,observed,unseen,NULL AS host_id FROM scoped WHERE kind='build'
@@ -212,19 +202,11 @@ function pageQuery(
       : `(SELECT json_group_array(json_object('kind',kind,'status',status,'evidence',evidence)) FROM
           (SELECT DISTINCT kind,status,evidence FROM visible${member.folds ? ` UNION SELECT kind,status,evidence FROM ci_groups ${visible}` : ''}))`;
 
-  if (foldCi) params.push(member.maxSequence);
   if (after) params.push(after.time, after.observed, after.key);
   params.push(pageSize + 1);
-  const linkRows = foldCi
-    ? `(SELECT json_group_array(json_object('run_key',run_key,'run_id',run_id,'title',title,'status',status,'time',run_time,
-        'host_key',host_key,'host_id',host_id,'host_kind',host_kind,'validation',validation,'folded',folded,
-        'pipeline',pipeline,'sha',sha,'started_at',started_at,'reason',reason) ORDER BY run_ms DESC,run_id DESC)
-      FROM ci_links WHERE host_key IN (SELECT key FROM selected_page) OR (NOT folded AND run_key IN (SELECT key FROM selected_page)))`
-    : 'NULL';
-  const sql = `${cte}${foldCi ? activityCi : ''}${originalCi},
-      selected_page AS (SELECT * FROM matched WHERE ${visibleRows} ${boundary} ORDER BY time DESC,observed DESC,key DESC LIMIT ?)
+  const sql = `${cte}${originalCi},
+      selected_page AS (SELECT * FROM matched WHERE 1 ${boundary} ORDER BY time DESC,observed DESC,key DESC LIMIT ?)
       SELECT
-        ${linkRows} AS ci,
         (SELECT json_group_array(json_object('key',key,'time',time,'observed',observed,'representative',representative,'ciLatest',ci_latest)) FROM selected_page) AS groups,
         (SELECT json_group_array(json_object('kind',kind,'count',count,'newItems',newItems,'newPrimaryItems',newPrimaryItems,'newUpdates',newUpdates,
           'running',running,'queued',queued,'failed',failed))
@@ -279,60 +261,6 @@ function loadMembers(
     else members.set(key, [hydrate(row)]);
   }
   return members;
-}
-
-type CiLink = {
-  run_key: string;
-  run_id: string;
-  time: ActivityEvent['time'];
-  host_key: string;
-  host_id: string;
-  host_kind: string;
-  title: string | null;
-  status: string;
-  validation: number;
-  folded: number;
-  pipeline: string | null;
-  sha: string;
-  started_at: string | null;
-  reason: string | null;
-};
-
-function attachCi(items: ActivityItem[], links: CiLink[], members: Map<string, ActivityEvent[]>) {
-  const byKey = new Map(items.map(item => [item.groupKey, item]));
-  const attempts = new Map<ActivityItem, CiAttempt[]>();
-  for (const link of links) {
-    const host = byKey.get(link.host_key);
-    if (host) {
-      let runs = attempts.get(host);
-      if (!runs) attempts.set(host, (runs = []));
-      runs.push({
-        ...ciAttempt(
-          {
-            id: link.run_id,
-            time: link.time,
-            title: link.title ?? 'CI run',
-            validation: Boolean(link.validation),
-            postMerge: !link.validation && link.host_kind === 'pr',
-          },
-          link.status,
-        ),
-        pipeline: link.pipeline ?? undefined,
-        sha: link.sha,
-        startedAt: link.started_at,
-        reason: link.reason,
-      });
-      if (link.folded) {
-        for (const member of members.get(link.run_key) ?? []) {
-          host.eventIds.push(member.id);
-        }
-        host.foldedCi = (host.foldedCi ?? 0) + 1;
-      }
-    }
-    const run = byKey.get(link.run_key);
-    if (run && ['failed', 'partially-succeeded'].includes(link.status)) run.ciHost = link.host_id;
-  }
-  for (const [host, runs] of attempts) applyCiSummary(host, runs);
 }
 
 function markLatestPrMilestones(db: import('node:sqlite').DatabaseSync, items: ActivityItem[], through: number) {
@@ -500,10 +428,8 @@ export function createActivityQuery(
   db: import('node:sqlite').DatabaseSync,
   hydrate: (row: SqlRow) => ActivityEvent,
   requireRepo: (repoId: string) => unknown,
-  activityRevision: () => string,
   contentRevision: () => string,
   seenRevision: () => string,
-  highlightsOnly: boolean,
 ) {
   db.function('matches_folded', { deterministic: true, varargs: true }, (text, ...terms) => {
     if (typeof text !== 'string') return 0;
@@ -538,7 +464,6 @@ export function createActivityQuery(
   const highlightCache = new Map<string, ReturnType<typeof activityHighlights>>();
   let cachedRevision: string | undefined;
   function readHighlights(through: number, selected: string[] | undefined) {
-    if (!highlightsOnly) return;
     const revision = contentRevision();
     if (cachedRevision !== revision) {
       cachedRevision = revision;
@@ -554,37 +479,32 @@ export function createActivityQuery(
   }
 
   function pageRevision(
-    highlights: ReturnType<typeof activityHighlights> | undefined,
+    highlights: ReturnType<typeof activityHighlights>,
     view: string,
     filtered: boolean,
     activityFilter: string,
-    foldCi: boolean,
     folds: MemberScope['folds'],
   ) {
     // Late inserts are pinned out. A label or rewrite change to an existing row may invalidate the window.
-    if (highlights) {
-      const stamp = createHash('sha256')
-        .update(JSON.stringify([[...highlights.keys()], [...(folds?.values() ?? [])]]))
-        .digest('base64url');
-      return `highlights:${stamp}:${view === 'new' ? seenRevision() : ''}:${filtered || activityFilter ? contentRevision() : ''}`;
-    }
-    if (filtered) return `2:${activityRevision()}`;
-    if (foldCi) return `ci:${seenRevision()}`;
+    const stamp = createHash('sha256')
+      .update(JSON.stringify([[...highlights.keys()], [...(folds?.values() ?? [])]]))
+      .digest('base64url');
+    return `highlights:${stamp}:${view === 'new' ? seenRevision() : ''}:${filtered || activityFilter ? contentRevision() : ''}`;
   }
 
   function materializePage(
     member: MemberScope,
     filter: ActivityFilter,
     selectedGroups: Group[],
-    ci: import('node:sqlite').SQLOutputValue | undefined,
-    highlights: ReturnType<typeof activityHighlights> | undefined,
+    highlights: ReturnType<typeof activityHighlights>,
   ) {
-    const selectedKeys = new Set(selectedGroups.map(group => group.key));
-    const links = (JSON.parse(String(ci ?? '[]')) as CiLink[]).filter(
-      link => selectedKeys.has(link.host_key) || selectedKeys.has(link.run_key),
+    const members = loadMembers(
+      db,
+      hydrate,
+      member,
+      filter,
+      selectedGroups.map(group => group.key),
     );
-    const foldedKeys = [...new Set(links.filter(link => link.folded).map(link => link.run_key))];
-    const members = loadMembers(db, hydrate, member, filter, [...selectedGroups.map(group => group.key), ...foldedKeys]);
     attachPullRequests(db, members.values());
     const items = selectedGroups.flatMap(group => {
       const item = projectActivity(group.key, members.get(group.key) || [], group.representative);
@@ -592,8 +512,7 @@ export function createActivityQuery(
       if (group.ciLatest) item.ciUpdateTime = group.time;
       return item;
     });
-    attachCi(items, links, members);
-    if (highlights) attachHighlights(items, highlights);
+    attachHighlights(items, highlights);
     return items;
   }
 
@@ -608,26 +527,25 @@ export function createActivityQuery(
   }: ActivityRequest = {}): ActivityPage {
     const pageSize = Math.max(1, Math.min(Number(limit) || 50, 200));
     const { selected, filter, needles, names } = readScope({ repoIds, activityFilter, search, people });
-    const foldCi = !highlightsOnly && !activityFilter && !needles.length && !names.length && view === 'all';
     const filterKey = JSON.stringify({ selected, view, filter, search: needles, people: names });
     const position = decodeCursor(cursor, filterKey);
     const maxSequence =
       position?.maxSequence ?? Number(db.prepare('SELECT COALESCE(MAX(sequence),0) AS id FROM activity_members').get()?.id);
     const highlights = readHighlights(maxSequence, selected);
     const member = highlightScope(maxSequence, selected, needles, names, filter, highlights);
-    const revision = pageRevision(highlights, view, Boolean(needles.length || names.length), activityFilter, foldCi, member.folds);
-    if (position && revision !== undefined && position.revision !== revision) {
+    const revision = pageRevision(highlights, view, Boolean(needles.length || names.length), activityFilter, member.folds);
+    if (position && position.revision !== revision) {
       throw conflict('Activity changed while loading results. Try again.', 'ACTIVITY_CHANGED');
     }
-    const query = pageQuery(member, filter, view, position, pageSize, foldCi);
+    const query = pageQuery(member, filter, view, position, pageSize);
     const page = db.prepare(query.sql).get(...query.params);
     const groups = JSON.parse(String(page?.groups)) as Group[];
     const countRows = JSON.parse(String(page?.counts)) as CountRow[];
     const options = page?.options ? filterOptions(JSON.parse(String(page.options))) : undefined;
     const selectedGroups = groups.slice(0, pageSize);
-    const items = materializePage(member, filter, selectedGroups, page?.ci, highlights);
+    const items = materializePage(member, filter, selectedGroups, highlights);
     markLatestPrMilestones(db, items, maxSequence);
-    if (foldCi || highlightsOnly) attachTaggedCommits(db, items);
+    attachTaggedCommits(db, items);
     attachBranchLifetimes(db, items, maxSequence);
     const counts = summarizeCounts(
       countRows,

@@ -16,7 +16,7 @@ Repo Pulse records tag changes, checks live branch moves for history rewrites, k
 
 ## Deferred follow-ups
 
-- **Database retention.** Measure database growth over two weeks before deciding whether to expire old activity. Any retention rule should preserve unread activity, open PR and build state, and branch baselines.
+- **Database retention.** Decided on 2026-12-09: no retention for now. The live database grew from 1,982 to about 3,000 events in 18 days, which reaches the 25,000 events where a Highlights rebuild costs 15 to 35 ms in about a year (`node scripts/measure-activity.ts`). Revisit at 15,000 events. Any retention rule should preserve unread activity, open PR and build state, and branch baselines.
 - **Packaging and shared setup.** Gather feedback from two weeks of daily use and a few testers trying demo and live mode before deciding whether to package Repo Pulse for others.
 - **Fork origin for snapshot-discovered branches (optional).** Use PR iterations `commonRefCommit` or merge bases, shown as text only ("shares history with P from `abc1234`"), never a fork line.
 - **Local clones as an ancestry accelerator (optional).** Use local objects for zero-call ancestry checks only when they are present, with the existing `checkout-git.ts` guards. Never fetch.

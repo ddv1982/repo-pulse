@@ -93,7 +93,7 @@ export function renderSummary(
   // The header names the repository scope. These lines appear only when the list leaves something out.
   const loaded = !state.activity.loading && !state.activity.error;
   const filteredToFailures = canonicalActivityFilter(ui.activityFilter ?? '') === 'status:failed';
-  const shown = records.reduce((total, record) => total + 1 + (record.foldedCi ?? 0), 0);
+  const shown = records.length;
   const legend = loaded
     ? [shown < (state.activity.total ?? 0) ? `Showing ${shown} of ${state.activity.total} items` : ''].filter(Boolean)
     : [];

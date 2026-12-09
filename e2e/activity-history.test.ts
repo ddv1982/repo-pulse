@@ -10,6 +10,9 @@ import type { ActivityEvent } from '../src/activity.ts';
 test('Activity shows history by default and filters to unread without changing seen state', async t => {
   const { page, runtime } = await groupedFixture(t);
   const now = new Date().toISOString();
+  const mainPush = (tip: string) => ({
+    refUpdates: [{ name: 'refs/heads/main', oldObjectId: '1'.repeat(40), newObjectId: tip.repeat(40) }],
+  });
   runtime.store.insertEvents([
     {
       id: 'seen-push',
@@ -20,6 +23,7 @@ test('Activity shows history by default and filters to unread without changing s
       time: now,
       observedAt: now,
       seen: true,
+      data: mainPush('a'),
     },
     {
       id: 'imported-push',
@@ -30,6 +34,7 @@ test('Activity shows history by default and filters to unread without changing s
       time: now,
       observedAt: now,
       imported: true,
+      data: mainPush('b'),
     },
   ]);
   await page.reload();
@@ -94,6 +99,12 @@ test('legacy activity links normalize and detail returns to the unread filter', 
   await expect(page.getByRole('button', { name: 'Unread only', exact: true })).toHaveAttribute('aria-pressed', 'true');
 });
 
+/** A push that moved main to a commit of its own, as Activity lists it. */
+const mainPush = (pushId: number) => ({
+  pushId,
+  refUpdates: [{ name: 'refs/heads/main', oldObjectId: '1'.repeat(40), newObjectId: pushId.toString(16).padStart(40, '0') }],
+});
+
 function seedHistory(store: Store) {
   const now = Date.now();
   const records: ActivityEvent[] = Array.from({ length: 1050 }, (_, index) => ({
@@ -101,24 +112,24 @@ function seedHistory(store: Store) {
     repoId: 'demo-orders',
     kind: 'push',
     title: `Archive entry ${index}`,
-    branch: `feature/archive-${index}`,
+    branch: 'main',
     time: new Date(now - (index + 100) * 60000).toISOString(),
     observedAt: new Date(now - (index + 100) * 60000).toISOString(),
     imported: true,
     seen: true,
-    data: { pushId: 10000 + index },
+    data: mainPush(10000 + index),
   }));
   records.push({
     id: 'old-unseen',
     repoId: 'demo-orders',
     kind: 'push',
     title: 'Very old unseen update',
-    branch: 'hotfix/old-unseen',
+    branch: 'main',
     time: new Date(now - 100 * 86400000).toISOString(),
     observedAt: new Date(now - 100 * 86400000).toISOString(),
     seen: false,
     imported: false,
-    data: { pushId: 90000 },
+    data: mainPush(90000),
   });
   store.insertEvents(records);
 }
@@ -132,7 +143,7 @@ test('unread filtering, paged history, filters and deep links reach events beyon
   await expect(page.locator('li.row')).toHaveCount(50);
   await page.getByRole('button', { name: 'Load more', exact: true }).click();
   await expect(page.locator('li.row')).toHaveCount(100);
-  await expect(page.getByRole('region', { name: 'Activity summary' })).toContainText('Showing 100 of 1063 items');
+  await expect(page.getByRole('region', { name: 'Activity summary' })).toContainText('Showing 100 of 1057 items');
   await page.locator('details[data-group="imported-history"] > summary').click();
   const last = page.locator('li.row').last();
   const id = await last.getAttribute('data-event-id');
@@ -202,13 +213,13 @@ test('Activity offers statuses and evidence from matching history beyond the fir
   const time = '2022-01-01T00:00:00Z';
   runtime.store.insertEvents([
     {
-      id: 'archived-canceled',
+      id: 'archived-partial',
       repoId: 'demo-orders',
       kind: 'build',
       title: 'Archived pipeline',
       time,
       imported: true,
-      data: { status: 'completed', result: 'canceled' },
+      data: { status: 'completed', result: 'partiallySucceeded' },
     },
     {
       id: 'archived-merge',
@@ -223,14 +234,14 @@ test('Activity offers statuses and evidence from matching history beyond the fir
   runtime.store.enrichEvent('archive-1049', { mergeEvidence: { prs: [{ pullRequestId: 5 }] } });
   await page.goto(runtime.url + '/#activity');
   await expect(page.locator('li.row')).toHaveCount(50);
-  await expect(page.locator('li[data-event-id="archived-canceled"]')).toHaveCount(0);
+  await expect(page.locator('li[data-event-id="archived-partial"]')).toHaveCount(0);
   const toggle = page.getByRole('button', { name: /^Activity type:/ });
   const panel = page.getByRole('listbox', { name: 'Activity type' });
   await toggle.click();
   await expect(panel.getByRole('option', { name: 'Merged', exact: true })).toBeVisible();
   await expect(panel.getByRole('option', { name: 'PR evidence', exact: true })).toBeVisible();
-  await panel.getByRole('option', { name: 'Canceled', exact: true }).click();
-  await expect(page.locator('li[data-event-id="archived-canceled"] .kind')).toHaveText('CI canceled');
+  await panel.getByRole('option', { name: 'Partially succeeded', exact: true }).click();
+  await expect(page.locator('li[data-event-id="archived-partial"] .kind')).toHaveText('CI partially succeeded');
   await expect(page.locator('li.row')).toHaveCount(1);
   await toggle.click();
   await expect(panel.getByRole('option', { name: 'Merged', exact: true })).toBeVisible();

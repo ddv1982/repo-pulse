@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { capture, refreshNow, gate } from './fixtures/app.ts';
 import { expect } from '@playwright/test';
 import type { SavedActivityFilter } from '../src/contract.ts';
-import { selectActivityType, setup, groupedFixture } from './fixtures/ui-app.ts';
+import { mainPush, selectActivityType, setup, groupedFixture } from './fixtures/ui-app.ts';
 import { demo } from './fixtures/history-app.ts';
 import type { ActivityEvent } from '../src/activity.ts';
 
@@ -18,15 +18,23 @@ test('CI summary shortcuts filter the full activity scope on desktop and compact
     data: { buildId, status: 'completed', result },
     ...extra,
   });
+  // Activity lists a run of its own only while it fails, so the runs that are not failures partially succeeded.
   runtime.store.insertEvents([
-    ...Array.from({ length: 51 }, (_, index) => ci(`summary-success-${index}`, 1000 + index, 'succeeded', index + 10)),
+    ...Array.from({ length: 51 }, (_, index) => ci(`summary-partial-${index}`, 1000 + index, 'partiallySucceeded', index + 10)),
     ci('summary-failure', 1100, 'failed', 0),
     ci('summary-failure-seen', 1101, 'failed', 1, { seen: true }),
     ci('summary-retry-failed', 1102, 'failed', 2),
-    ci('summary-retry-succeeded', 1102, 'succeeded', 3),
+    ci('summary-retry-partial', 1102, 'partiallySucceeded', 3),
     ci('summary-other-repo', 1103, 'failed', 61, { repoId: 'demo-billing' }),
     ci('summary-other-search', 1104, 'failed', 62, { title: 'Unrelated CI' }),
-    { id: 'summary-push', repoId: 'demo-orders', kind: 'push', title: 'Summary CI fixture push', time: '2026-11-24T10:02:00Z' },
+    {
+      id: 'summary-push',
+      repoId: 'demo-orders',
+      kind: 'push',
+      title: 'Summary CI fixture push',
+      time: '2026-11-24T10:02:00Z',
+      data: mainPush('summary-push'),
+    },
   ]);
   const repoPicker = page.locator('#repo-toggle');
   await repoPicker.click();
@@ -114,13 +122,14 @@ test('the app-owned type dropdown is themed, keyboard accessible and stable duri
   const { page, runtime } = await groupedFixture(t);
   runtime.store.insertEvents([
     {
-      id: 'type-branch',
+      id: 'type-tag',
       repoId: 'demo-orders',
-      kind: 'branch-created',
-      title: 'New feature branch',
-      branch: 'feature/type',
+      kind: 'tag',
+      title: 'New tag · type',
+      branch: 'type',
       time: new Date().toISOString(),
       observedAt: new Date().toISOString(),
+      data: { change: 'created', evidence: 'push', name: 'refs/tags/type', newObjectId: 'a'.repeat(40) },
     },
   ]);
   await page.reload();
@@ -131,7 +140,9 @@ test('the app-owned type dropdown is themed, keyboard accessible and stable duri
     await toggle.click();
     const panel = page.getByRole('listbox', { name: 'Activity type', exact: true });
     await expect(panel).toBeVisible();
-    await expect(panel.getByRole('option', { name: theme === 'Light' ? 'Running' : 'Succeeded', exact: true })).toBeVisible();
+    await expect(
+      panel.getByRole('option', { name: theme === 'Light' ? 'Failed CI runs' : 'Partially succeeded', exact: true }),
+    ).toBeVisible();
     await expect(panel.getByRole('option', { name: 'Pull request', exact: true })).toHaveCount(0);
     assert.deepEqual(
       await page.evaluate(() => {
@@ -168,9 +179,10 @@ test('the app-owned type dropdown is themed, keyboard accessible and stable duri
           repoId: 'demo-orders',
           kind: 'push',
           title: 'Incoming push',
-          branch: 'feature/type',
+          branch: 'main',
           time: new Date().toISOString(),
           observedAt: new Date().toISOString(),
+          data: mainPush('type-incoming'),
         },
       ]);
       await refreshNow(page);
@@ -195,11 +207,11 @@ test('the app-owned type dropdown is themed, keyboard accessible and stable duri
           branch: 'main',
           time: new Date().toISOString(),
           observedAt: new Date().toISOString(),
-          data: { buildId: 700, status: 'completed', result: 'succeeded' },
+          data: { buildId: 700, status: 'completed', result: 'partiallySucceeded' },
         },
       ]);
       await refreshNow(page);
-      await expect(page.locator('li.row .kind')).toHaveText('CI succeeded');
+      await expect(page.locator('li.row .kind')).toHaveText('CI partially succeeded');
       await expect(toggle).toBeFocused();
     }
     await toggle.press('ArrowDown');
@@ -235,8 +247,17 @@ test('People and named filters restore a scoped Activity search after app restar
       title: 'Alice result',
       actor: 'Alice Example',
       time: new Date().toISOString(),
+      data: mainPush('alice-person'),
     },
-    { id: 'bob-person', repoId: 'demo-orders', kind: 'push', title: 'Bob result', actor: 'Bób Example', time: new Date().toISOString() },
+    {
+      id: 'bob-person',
+      repoId: 'demo-orders',
+      kind: 'push',
+      title: 'Bob result',
+      actor: 'Bób Example',
+      time: new Date().toISOString(),
+      data: mainPush('bob-person'),
+    },
     {
       id: 'unrelated-search',
       repoId: 'demo-orders',
@@ -244,8 +265,17 @@ test('People and named filters restore a scoped Activity search after app restar
       title: 'Unrelated change',
       actor: 'Chris',
       time: new Date().toISOString(),
+      data: mainPush('unrelated-search'),
     },
-    { id: 'text-only', repoId: 'demo-orders', kind: 'push', title: 'Alice Example branch', actor: 'Chris', time: new Date().toISOString() },
+    {
+      id: 'text-only',
+      repoId: 'demo-orders',
+      kind: 'push',
+      title: 'Alice Example branch',
+      actor: 'Chris',
+      time: new Date().toISOString(),
+      data: mainPush('text-only'),
+    },
   ]);
   await page.goto(runtime.url + '/#activity');
   const people = page.getByRole('searchbox', { name: 'Search activity' });
@@ -333,6 +363,7 @@ test('People and named filters restore a scoped Activity search after app restar
       title: 'Other Alice push',
       actor: 'Alice Example',
       time: new Date().toISOString(),
+      data: mainPush('other-repo-alice'),
     },
   ]);
   await page.reload();

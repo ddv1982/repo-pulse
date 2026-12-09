@@ -82,6 +82,8 @@ test('search filtering never folds hidden raw updates into displayed acknowledge
     store.insertEvents([
       { ...build, id: 'queued', time: '2026-11-17T10:00:00Z', data: { buildId: 42, status: 'notStarted' } },
       { ...build, id: 'running', time: '2026-11-17T10:01:00Z', data: { buildId: 42, status: 'inProgress' } },
+      // The run failed in the end, so Highlights shows its group. The failure was already seen.
+      { ...build, id: 'failed', seen: true, time: '2026-11-17T10:02:00Z', data: { buildId: 42, status: 'completed', result: 'failed' } },
     ]);
     assert.deepEqual(present(store.queryActivity({ view: 'new', search: 'Running' }).items[0]).eventIds, ['running']);
     store.acknowledge(['running']);

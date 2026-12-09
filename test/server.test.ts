@@ -21,6 +21,7 @@ import type { CheckoutStatus, ConnectionStatus, PushCommitsResponse, StateRespon
 import type { ActivityEvent, ActivityPage as ActivityResponse } from '../src/activity.ts';
 import { TEST_KEY, keyedFetch, portOf } from './fixtures/access.ts';
 import { fieldsOf, present, stub, watchedIdOf, type Thrown } from './fixtures/typed.ts';
+import { slow } from './fixtures/slow.ts';
 
 const fetch = keyedFetch();
 type CheckoutGit = ReturnType<typeof createCheckoutGit>;
@@ -216,7 +217,7 @@ test('a queue paused by Azure throttling shows in diagnostics and makes the othe
   for (const [, status] of others) assert.equal(status.reason, 'Azure DevOps asked us to slow down');
 });
 
-test('acknowledges exact shown IDs; a concurrently incoming demo branch stays unseen', async t => {
+test('acknowledges exact shown IDs; a concurrently incoming demo hotfix shows and stays unseen', async t => {
   const { mutate, url } = await fixture(t);
   const events = async () => {
     const page: ActivityResponse = await (await fetch(url + '/api/activity')).json();
@@ -227,8 +228,8 @@ test('acknowledges exact shown IDs; a concurrently incoming demo branch stays un
   assert.equal((await mutate('/api/ack', { ids: shown })).status, 200);
   const after = await events();
   assert.ok(after.filter(event => shown.includes(event.id)).every(event => event.seen));
-  assert.equal(present(after.find(event => event.id === incoming.id)).seen, false);
-  assert.ok(after.some(event => event.repoId === 'demo-orders' && !event.seen));
+  // The demo button must add something Activity lists.
+  assert.equal(after.find(event => event.id === incoming.id)?.seen, false);
   assert.equal((await mutate('/api/ack', { ids: shown, seen: false })).status, 200);
   const undo = await events();
   assert.ok(undo.filter(event => shown.includes(event.id)).every(event => !event.seen));
@@ -471,7 +472,7 @@ const refusedStart = async (dataDir: string) => {
   assert.fail('the start was not refused');
 };
 
-test('a second start on the same database refuses, names the lock file, and leaves the first one working', async t => {
+test('a second start on the same database refuses, names the lock file, and leaves the first one working', slow, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'repo-pulse-lock-'));
   const first = await startApp({ demo: true, port: 0, dataDir: directory });
   t.after(async () => {
@@ -504,7 +505,7 @@ test('a second start on the same database refuses, names the lock file, and leav
   assert.doesNotMatch(stderr, /^\s+at /m);
 });
 
-test('a lock held by a run that was killed is taken over', async t => {
+test('a lock held by a run that was killed is taken over', slow, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'repo-pulse-lock-'));
   const holder = spawn(
     process.execPath,
@@ -537,7 +538,7 @@ test('a lock held by a run that was killed is taken over', async t => {
   await runtime.close();
 });
 
-test('closing releases the lock, so the same directory starts again', async t => {
+test('closing releases the lock, so the same directory starts again', slow, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'repo-pulse-lock-'));
   let running: Awaited<ReturnType<typeof startApp>> | undefined;
   t.after(async () => {
@@ -666,7 +667,8 @@ test('the unread lookup honours a page snapshot and rejects an invalid one', asy
   const before = (await (await fetch(`${url}/api/activity/unseen`)).json()).ids;
   assert.ok(before.length > 0);
   const repoId = present(store.listRepos()[0]).id;
-  store.insertEvents([{ id: 'after-snapshot', repoId, kind: 'push', title: 'Later', time: '2020-01-01T00:00:00Z' }]);
+  const refUpdates = [{ name: 'refs/heads/main', oldObjectId: 'a'.repeat(40), newObjectId: 'b'.repeat(40) }];
+  store.insertEvents([{ id: 'after-snapshot', repoId, kind: 'push', title: 'Later', time: '2020-01-01T00:00:00Z', data: { refUpdates } }]);
   const bounded = (await (await fetch(`${url}/api/activity/unseen?through=${page.asOf}`)).json()).ids;
   assert.deepEqual(new Set(bounded), new Set(before));
   assert.ok((await (await fetch(`${url}/api/activity/unseen`)).json()).ids.includes('after-snapshot'));
@@ -691,25 +693,33 @@ test('malformed percent-encoding in route parameters returns 400 and CSP forbids
   }
 });
 
-test('two starts racing for one database leave exactly one holder', async t => {
+test('two starts racing for one database leave exactly one holder', slow, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'repo-pulse-lock-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const lockModule = new URL('../server/database-lock.ts', import.meta.url).href;
-  // Each contender waits for the same moment, then holds a lock it wins for longer than the other may wait.
-  const contender = (database: string, startAt: number) =>
+  // Both contenders mark themselves ready and wait for each other, so the race starts together however slowly either
+  // process spawned. A winner holds the lock until the other has finished trying, so a correct loser is refused.
+  const contender = (database: string, self: number) =>
     new Promise<string>((resolveRun, reject) => {
+      const mark = (who: number | string, what: string) => JSON.stringify(`${database}.${what}-${who}`);
       const script = `import { lockDatabase } from ${JSON.stringify(lockModule)};
-while (Date.now() < ${startAt});
-try { await lockDatabase(${JSON.stringify(database)}, { timeout: 300 }); console.log('won'); setTimeout(() => {}, 900); }
-catch (error) { console.log(error.code === 'DATA_DIR_LOCKED' ? 'refused' : 'error ' + error.message); }`;
+import { existsSync, writeFileSync } from 'node:fs';
+writeFileSync(${mark(self, 'ready')}, '');
+while (!existsSync(${mark(1 - self, 'ready')}));
+let result;
+try { globalThis.held = await lockDatabase(${JSON.stringify(database)}, { timeout: 150 }); result = 'won'; }
+catch (error) { result = error.code === 'DATA_DIR_LOCKED' ? 'refused' : 'error ' + error.message; }
+writeFileSync(${mark(self, 'done')}, '');
+const until = Date.now() + 5000;
+while (result === 'won' && !existsSync(${mark(1 - self, 'done')}) && Date.now() < until) await new Promise(r => setTimeout(r, 5));
+console.log(result);`;
       execFile(process.execPath, ['--input-type=module', '-e', script], (error, stdout) =>
         error ? reject(error) : resolveRun(stdout.trim()),
       );
     });
   for (let round = 0; round < 12; round++) {
     const database = join(directory, `race-${round}.sqlite`);
-    const startAt = Date.now() + 400;
-    const results = await Promise.all([contender(database, startAt), contender(database, startAt)]);
+    const results = await Promise.all([contender(database, 0), contender(database, 1)]);
     assert.deepEqual(results.toSorted(), ['refused', 'won'], `round ${round}`);
   }
 });

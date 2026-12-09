@@ -174,7 +174,6 @@ export type ActivityItem = ActivityEvent & {
   ciSummary?: { results: CiResult[]; historyCount: number };
   highlight?: HighlightReason;
   ciHost?: string;
-  foldedCi?: number;
 };
 
 export type ActivityRequest = {

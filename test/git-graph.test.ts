@@ -9,7 +9,8 @@ import { createCheckoutGit } from '../server/checkout-git.ts';
 import { runGit, type GitRunner } from '../server/git.ts';
 import { readCommits, withCommitActivity, type GraphCommit } from '../server/git-history.ts';
 import type { ActivityEvent } from '../src/activity.ts';
-import { createGitGraph, createGraphController } from '../src/ui/git-graph.ts';
+import { createGitGraph } from '../src/ui/git-graph-data.ts';
+import { createGraphController } from '../src/ui/git-graph-controller.ts';
 import type { GitHistoryPage, GitHistorySearch, Repository } from '../src/contract.ts';
 import { createHistorySearch, graphLinks } from '../server/git-history-search.ts';
 import { createStore } from '../server/store.ts';
@@ -944,6 +945,8 @@ test('a plain search of two or more words finds authors by word starts, the same
       actor,
       time: '2026-11-17T10:00:00Z',
       observedAt: '2026-11-17T10:00:00Z',
+      // A push to the default branch, so Activity shows it.
+      data: { refUpdates: [{ name: 'refs/heads/main', oldObjectId: 'a'.repeat(40), newObjectId: 'b'.repeat(40) }] },
     })),
   );
   const activity = (text: string) =>

@@ -9,6 +9,7 @@ The [usage period](BACKLOG.md#usage-period) from the [improvement plan](archive/
 | 2026-11-21 | 10.1 MB | 1,982  | Last write before the improvement plan     |
 | 2026-11-30 |         |        | After one week                             |
 | 2026-12-07 |         |        | After two weeks                            |
+| 2026-12-09 | 10.2 MB | 3,006  | Retention decision recorded in PLAN.md     |
 
 ## Friction
 

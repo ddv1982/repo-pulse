@@ -162,7 +162,7 @@ test('the repository picker shows folder, checkout and remote names as text', as
 });
 
 test('toasts and the error banner show repository names and API messages as text', async t => {
-  const { runtime } = await startTestApp(t, { highlights: true });
+  const { runtime } = await startTestApp(t);
   const name = probe('repo.name');
   runtime.store.saveRepo({ ...runtime.store.getRepo('demo-billing'), name });
   const page = await openPage(t);

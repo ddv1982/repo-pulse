@@ -529,17 +529,6 @@ button.vote-tally.crit {
 .row-extra:not(:has(> details[open], > :not(details))) {
   margin-top: 0;
 }
-.event-meta {
-  overflow-wrap: anywhere;
-}
-.event-meta time {
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.event-meta .actor {
-  font-weight: 500;
-  color: var(--foreground-soft);
-}
 .linked-event {
   width: fit-content;
   max-width: 100%;

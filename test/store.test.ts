@@ -15,14 +15,20 @@ import { dataOf, fieldsOf, present, stub } from './fixtures/typed.ts';
 import { historyImportJob, rewriteJob } from './fixtures/jobs.ts';
 import { repo } from './fixtures/repository.ts';
 
-const event = (id: string, extra: Partial<ActivityEvent> = {}): ActivityEvent => ({
-  id,
-  repoId: 'one',
-  kind: 'push',
-  title: id,
-  time: '2026-11-17T10:00:00Z',
-  ...extra,
-});
+const mainUpdate = [{ name: 'refs/heads/main', oldObjectId: 'a'.repeat(40), newObjectId: 'b'.repeat(40) }];
+/** A push without its own ref updates moves the default branch, so Highlights shows it. */
+const event = (id: string, extra: Partial<ActivityEvent> = {}): ActivityEvent => {
+  const pushed = (extra.kind ?? 'push') === 'push' && !extra.data?.refUpdates;
+  return {
+    id,
+    repoId: 'one',
+    kind: 'push',
+    title: id,
+    time: '2026-11-17T10:00:00Z',
+    ...extra,
+    ...(pushed ? { data: { ...extra.data, refUpdates: mainUpdate } } : {}),
+  };
+};
 
 test('durable exact acknowledgement does not consume hidden or incoming events', () => {
   const folder = mkdtempSync(join(tmpdir(), 'pulse-store-'));
@@ -331,26 +337,23 @@ test('upgrading hides saved service pushes that name no branch, and keeps the sa
   store.insertEvents([
     event('preview', { actor: service, branch: '', data: { pushId: 1, refUpdates: [] } }),
     event('person', { actor: 'Ada', branch: '', data: { pushId: 2, refUpdates: [] } }),
-    event('service-branch', { actor: service, branch: 'main', data: { pushId: 3, refUpdates: [{ name: 'refs/heads/main' }] } }),
+    event('service-branch', { actor: service, branch: 'main', data: { pushId: 3, refUpdates: mainUpdate } }),
   ]);
+  // A push that names no branch is never a Highlights row, so whether it keeps its Activity membership is read through its group.
+  const rows = () => ['preview', 'person', 'service-branch'].filter(id => store.getEventGroup(id).length);
   const shown = () => {
     const page = store.queryActivity({ view: 'new' });
     return { ids: page.items.map(item => item.id).sort(), total: page.total, newItems: page.newItems, pushes: page.counts?.push };
   };
-  assert.equal(shown().total, 3);
+  assert.deepEqual(rows(), ['preview', 'person', 'service-branch']);
+  assert.equal(shown().total, 1);
   store.close();
   const raw = new DatabaseSync(path);
   raw.exec('PRAGMA user_version = 13;');
   raw.close();
   store = createStore(path);
-  assert.deepEqual(shown(), { ids: ['person', 'service-branch'], total: 2, newItems: 2, pushes: 2 });
-  assert.deepEqual(
-    store
-      .queryActivity({ view: 'all' })
-      .items.map(item => item.id)
-      .sort(),
-    ['person', 'service-branch'],
-  );
+  assert.deepEqual(rows(), ['person', 'service-branch']);
+  assert.deepEqual(shown(), { ids: ['service-branch'], total: 1, newItems: 1, pushes: 1 });
   store.close();
   rmSync(folder, { recursive: true });
 });
@@ -636,7 +639,7 @@ test('upgrading incomplete merge evidence does not persist an object as its erro
   }
 });
 
-test('Activity resolves CI across pages and keeps failures and filtered runs visible', t => {
+test('Activity attaches CI to its host across pages and folds a failing run onto it', t => {
   const store = createStore();
   t.after(() => store.close());
   store.saveRepo(repo);
@@ -673,7 +676,7 @@ test('Activity resolves CI across pages and keeps failures and filtered runs vis
     run('failed', 7, main, 'failed'),
   ]);
   const first = store.queryActivity({ limit: 1 });
-  assert.equal(first.items[0]?.id, 'legacy-preview');
+  assert.equal(first.items[0]?.id, 'merge');
   const all = [...first.items];
   let cursor = first.nextCursor;
   while (cursor) {
@@ -681,9 +684,10 @@ test('Activity resolves CI across pages and keeps failures and filtered runs vis
     all.push(...page.items);
     cursor = page.nextCursor;
   }
+  // Highlights rows only: runs attach to their hosts, and the merge's landing push stands behind the merge.
   assert.deepEqual(
     all.map(item => item.id),
-    ['legacy-preview', 'unread-pass', 'failed', 'scheduled', 'wrong-ref', 'merge', 'other-pr', 'new-pr-preview', 'pr-open', 'push-main'],
+    ['merge', 'other-pr', 'pr-open'],
   );
   assert.deepEqual(
     all.find(item => item.id === 'merge')?.relatedCi?.map(run => [run.id, run.outcome, run.postMerge, new Date(run.time).toISOString()]),
@@ -691,28 +695,29 @@ test('Activity resolves CI across pages and keeps failures and filtered runs vis
       ['unread-pass', 'passed', true, new Date(stamp(8)).toISOString()],
       ['failed', 'failed', true, new Date(stamp(7)).toISOString()],
       ['passing', 'passed', true, new Date(stamp(4)).toISOString()],
+      ['preview', 'passed', false, new Date(stamp(2)).toISOString()],
     ],
   );
   assert.deepEqual(
     all.find(item => item.id === 'merge')?.ciSummary?.results.map(result => [result.run.id, result.tone]),
     [['failed', 'crit']],
   );
-  assert.ok(all.find(item => item.id === 'merge')?.eventIds.includes('passing'));
-  assert.deepEqual(all.find(item => item.id === 'merge')?.unseenIds, []);
-  assert.equal(all.find(item => item.id === 'failed')?.ciHost, 'merge');
-  assert.equal(all.find(item => item.id === 'other-pr')?.relatedCi, undefined);
-  assert.equal(all.find(item => item.id === 'new-pr-preview')?.relatedCi, undefined);
+  // The failing post-merge run folds into the merge row, so its unread update is the merge row's.
+  assert.deepEqual(all.find(item => item.id === 'merge')?.eventIds, ['failed', 'merge']);
+  assert.deepEqual(all.find(item => item.id === 'merge')?.unseenIds, ['failed']);
+  assert.equal(all.find(item => item.id === 'merge')?.relatedCi?.find(run => run.id === 'preview')?.validation, true);
+  assert.deepEqual(
+    all.find(item => item.id === 'other-pr')?.relatedCi?.map(run => run.id),
+    ['legacy-preview'],
+  );
   assert.equal(all.find(item => item.id === 'merge')?.latestPrMilestone, true);
   assert.equal(all.find(item => item.id === 'pr-open')?.latestPrMilestone, false);
-  assert.equal(all.find(item => item.id === 'pr-open')?.relatedCi?.[0]?.validation, true);
+  assert.equal(all.find(item => item.id === 'pr-open')?.relatedCi, undefined);
+  // A run filter lists the attached runs as rows; a scheduled run or one on another branch has no host.
   assert.deepEqual(
     store.queryActivity({ activityFilter: 'build' }).items.map(item => item.id),
-    ['legacy-preview', 'unread-pass', 'failed', 'scheduled', 'wrong-ref', 'passing', 'preview'],
+    ['legacy-preview', 'unread-pass', 'failed', 'passing', 'preview'],
   );
-  assert.equal(store.queryActivity({ search: 'passing' }).items[0]?.id, 'passing');
-  store.acknowledge(['passing'], false);
-  assert.throws(() => store.queryActivity({ limit: 1, cursor: present(first.nextCursor) }), { code: 'ACTIVITY_CHANGED' });
-  assert.ok(store.queryActivity().items.some(item => item.id === 'passing'));
 
   const retry = run('retry', 10, main, '');
   store.insertEvents([{ ...retry, data: { ...retry.data, status: 'inProgress' } }]);
@@ -725,9 +730,10 @@ test('Activity resolves CI across pages and keeps failures and filtered runs vis
       ['retry', 'running'],
     ],
   );
-  assert.equal(merge?.foldedCi, undefined);
-  assert.deepEqual(merge?.eventIds, ['merge']);
-  assert.equal(withRetry.find(item => item.id === 'retry')?.ciHost, undefined);
+  assert.equal(
+    withRetry.find(item => item.id === 'retry'),
+    undefined,
+  );
 });
 
 test('related CI keeps legacy numeric run times and orders them with ISO timestamps', t => {

@@ -17,7 +17,7 @@ export type Store = ReturnType<typeof createStore>;
  * modules over one connection: state (repositories, streams, entities, jobs, settings), events, links between pushes
  * and pull requests, read-model queries, and the migration runner. Every write below is one transaction.
  */
-export function createStore(path = ':memory:', { highlights = false } = {}) {
+export function createStore(path = ':memory:') {
   const conn = openStoreDb(path);
   const { db, transaction } = conn;
   const state = createStoreState(conn);
@@ -42,15 +42,7 @@ export function createStore(path = ':memory:', { highlights = false } = {}) {
     }
   };
   compact();
-  const queryActivity = createActivityQuery(
-    db,
-    events.hydrate,
-    requireRepo,
-    state.activityRevision,
-    state.contentRevision,
-    state.ciSeenRevision,
-    highlights,
-  );
+  const queryActivity = createActivityQuery(db, events.hydrate, requireRepo, state.contentRevision, state.ciSeenRevision);
 
   return {
     activityRevision: state.activityRevision,

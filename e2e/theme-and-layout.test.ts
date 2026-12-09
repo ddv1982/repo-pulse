@@ -8,7 +8,7 @@ import { setup, groupedFixture } from './fixtures/ui-app.ts';
 test('approved light/dark/System UI and responsive routes work without remote traffic', async t => {
   const { page } = await setup(t);
   await expect(page.getByText('Demo mode · fictional repositories and people')).toBeVisible();
-  await expect(page.locator('li[data-event-id="demo-branch-1"]')).toContainText('hotfix/2026.11-dose-rounding');
+  await expect(page.locator('li[data-event-id="demo-tag-1"]')).toContainText('release/2026.11');
   const remoteReads: string[] = [];
   page.on('request', request => {
     if (/\/api\/(refresh|connection|repos)(\?|$)/.test(request.url())) remoteReads.push(request.url());
@@ -235,24 +235,29 @@ test('activity hover uses color instead of underlining and retains keyboard focu
 
 test('semantic status colors match rows, imported history, details and trails in both themes', async t => {
   const { page, runtime, event } = await groupedFixture(t);
+  const branch = 'refs/heads/feature/example';
+  // Rows for the statuses Activity lists. The branch is deleted while the open PR from it is active.
   const cases: [string, ActivityKind, EventData, string, string][] = [
-    ['deleted', 'branch-deleted', { evidence: 'push' }, 'crit', 'Branch deleted'],
+    ['deleted', 'branch-deleted', { evidence: 'push', name: branch }, 'crit', 'Branch deleted'],
     ['failed', 'build', { status: 'completed', result: 'failed' }, 'crit', 'CI failed'],
-    ['canceled', 'build', { status: 'completed', result: 'canceled' }, 'warn', 'CI canceled'],
     ['abandoned', 'pr', { status: 'abandoned' }, 'warn', 'PR abandoned'],
     ['partial', 'build', { status: 'completed', result: 'partiallySucceeded' }, 'warn', 'CI partially succeeded'],
     ['completed', 'pr', { status: 'completed' }, 'ok', 'PR merged'],
-    ['succeeded', 'build', { status: 'completed', result: 'succeeded' }, 'ok', 'CI succeeded'],
-    ['open', 'pr', { status: 'active' }, 'info', 'Open PR'],
-    ['queued', 'build', { status: 'notStarted' }, 'info', 'CI queued'],
+    ['open', 'pr', { status: 'active', pullRequestId: 9, sourceRefName: branch }, 'info', 'Already open'],
+  ];
+  // Statuses Activity never lists as a row keep the same tone on their detail page.
+  const detailCases: [string, ActivityKind, EventData, string, string][] = [
+    ['canceled', 'build', { status: 'completed', result: 'canceled' }, 'warn', 'Canceled'],
+    ['succeeded', 'build', { status: 'completed', result: 'succeeded' }, 'ok', 'Succeeded'],
+    ['queued', 'build', { status: 'notStarted' }, 'info', 'Queued'],
     ['created', 'branch-created', {}, 'info', 'New branch'],
     ['push', 'push', {}, 'info', 'Push'],
     ['draft', 'pr', { status: 'active', isDraft: true }, 'neutral', 'Draft PR'],
-    ['skipped', 'build', { status: 'completed', result: 'skipped' }, 'neutral', 'CI skipped'],
+    ['skipped', 'build', { status: 'completed', result: 'skipped' }, 'neutral', 'Skipped'],
     ['uncertain', 'branch-deleted', { evidence: 'snapshot' }, 'warn', 'No longer listed'],
   ];
   runtime.store.insertEvents(
-    cases.map(([id, kind, data], index) => ({
+    [...cases, ...detailCases].map(([id, kind, data], index) => ({
       id: `color-${id}`,
       repoId: 'demo-orders',
       kind,
@@ -265,9 +270,7 @@ test('semantic status colors match rows, imported history, details and trails in
       data: { ...data, ...(kind === 'build' ? { buildId: 800 + index } : {}) },
     })),
   );
-  runtime.store.insertEvents([
-    { ...event('canceled-transition', 'completed', 0), data: { ...event('', '', 0).data, status: 'completed', result: 'canceled' } },
-  ]);
+  runtime.store.insertEvents([event('partial-transition', 'completed', 0, 'partiallySucceeded')]);
   await page.goto(page.url().split('#')[0] + '#activity');
   for (const theme of ['Light', 'Dark']) {
     await page.getByRole('button', { name: theme, exact: true }).click();
@@ -340,14 +343,15 @@ test('semantic status colors match rows, imported history, details and trails in
       assert.equal(result.hasWash, result.critical || result.unread, `${theme} ${result.id} tint`);
       assert.ok(result.ratio >= 4.5, `${theme} ${result.id} contrast ${result.ratio}`);
     }
-    const trail = page.locator('li[data-event-id="canceled-transition"] .trail');
+    const trail = page.locator('li[data-event-id="partial-transition"] .trail');
     if (!(await trail.evaluate((element: HTMLDetailsElement) => element.open)))
       await page
-        .locator('li[data-event-id="canceled-transition"] .row-line3')
+        .locator('li[data-event-id="partial-transition"] .row-line3')
         .getByRole('button', { name: /updates$/ })
         .click();
-    await expect(trail.locator('.status-text.warn')).toHaveText('Canceled');
-    await expect(trail.locator('.status-text.info')).toHaveCount(2);
+    await expect(trail.locator('.status-text.warn')).toHaveText('Partially succeeded');
+    await expect(trail.locator('.status-text.crit')).toHaveText('Failed');
+    await expect(trail.locator('.status-text.info')).toHaveCount(1);
     await capture(page, `status-colors-${theme.toLowerCase()}.png`, { fullPage: true });
   }
   await page.getByRole('button', { name: 'Light', exact: true }).click();
@@ -355,6 +359,12 @@ test('semantic status colors match rows, imported history, details and trails in
   await expect(page.locator('#page .status-chip')).toHaveClass(/\bok\b/);
   await expect(page.locator('#page .status-chip')).toHaveText('Merged');
   await expect(page.locator('#page .status-chip')).toHaveCSS('color', 'oklch(0.47 0.1 162)');
+  for (const [id, , , tone, label] of detailCases) {
+    await page.goto(`${page.url().split('#')[0]}#event/color-${id}`);
+    const chip = page.locator('#page .detail-heading .status-chip');
+    await expect(chip).toHaveText(label);
+    await expect(chip).toHaveClass(new RegExp(`\\b${tone}\\b`));
+  }
 });
 
 test('at 640px a long repository status pill wraps inside its column instead of covering the checkout status', async t => {

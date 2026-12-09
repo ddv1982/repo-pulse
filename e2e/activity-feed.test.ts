@@ -2,34 +2,53 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { capture } from './fixtures/app.ts';
 import { expect } from '@playwright/test';
-import { awkwardFixture, multiDayFixture, setup } from './fixtures/ui-app.ts';
+import type { Locator } from '@playwright/test';
+import { awkwardFixture, multiDayFixture, selectActivityType, setup } from './fixtures/ui-app.ts';
 import type { ActivityEvent } from '../src/activity.ts';
 
+/** A failing validation run of the open demo PR 1175, which Activity lists in the PR's lane. */
+const failingValidation = (time = new Date().toISOString()): ActivityEvent => ({
+  id: 'pr-1175-validation',
+  repoId: 'demo-billing',
+  kind: 'build',
+  title: 'billing-web PR validation',
+  branch: 'refs/pull/1175/merge',
+  time,
+  data: {
+    buildId: 9100,
+    reason: 'pullRequest',
+    status: 'completed',
+    result: 'failed',
+    sourceBranch: 'refs/pull/1175/merge',
+    sourceVersion: '9'.repeat(40),
+  },
+});
+
 test('the branch tree works with the unread filter and keeps status markers on narrow screens', async t => {
-  const { page } = await setup(t);
+  const { page, runtime } = await setup(t);
+  runtime.store.insertEvents([failingValidation()]);
+  // The tag row has a kind glyph; it is unread so it stays under Unread only.
+  runtime.store.acknowledge(['demo-tag-1'], false);
+  await page.reload();
   const rows = page.locator('.with-tree .row');
   await expect(rows.first()).toBeVisible();
   await expect(page.locator('.with-tree li.row > svg.tree')).toHaveCount(await rows.count());
-  const hotfix = page.locator('li[data-event-id="demo-branch-1"]');
-  // Where a branch started is a note on line 3, also when line 2 has no summary.
-  await expect(hotfix.locator('.row-line3 > .event-origin')).toHaveText('Started at 3f9a2c1, the tip of main');
-  await expect(hotfix.locator('.ref-summary')).toHaveCount(0);
-  await expect(hotfix.locator('svg.tree path')).toHaveCount(1);
-  await expect(hotfix.locator('svg.tree path.assumed')).toHaveCount(0);
-  await expect(page.locator('li[data-event-id="demo-branch-3"]')).toContainText('PR 1175 targets main, origin not checked');
-  await expect(page.locator('li[data-event-id="demo-branch-3"] svg.tree path.assumed')).toHaveCount(1);
-  await expect(page.locator('li[data-event-id="demo-pr-2"] svg.tree path')).toHaveCount(1);
+  const tag = page.locator('li[data-event-id="demo-tag-1"]');
+  const merge = page.locator('li[data-event-id="demo-pr-2"]');
+  await expect(merge.locator('svg.tree path')).toHaveCount(1);
+  await expect(merge.locator('svg.tree path.assumed')).toHaveCount(0);
   // A CI run on a pull request ref takes the branch of the stored PR and joins its lane.
-  const ciRef = page.locator('li[data-event-id="demo-build-2"] .subref');
-  await expect(ciRef.locator('.ref-repo')).toHaveText('repository shared-components');
-  await expect(ciRef.locator('.ref-name')).toHaveText('feature/date-range');
-  await expect(ciRef.locator('.ref-pr')).toHaveText(' · PR 412');
+  const ciRef = page.locator('li[data-event-id="pr-1175-validation"] .subref');
+  await expect(ciRef.locator('.ref-repo')).toHaveText('repository billing-web');
+  await expect(ciRef.locator('.ref-name')).toHaveText('fix/export-retry');
+  await expect(ciRef.locator('.ref-pr')).toHaveText(' · PR 1175');
   await expect(ciRef.locator('.ref-pr')).toBeVisible();
-  await expect(page.locator('li[data-event-id="demo-build-2"] svg.tree rect.ci-node:not(.lane-none)')).toHaveCount(1);
+  await expect(page.locator('li[data-event-id="pr-1175-validation"] svg.tree rect.ci-node:not(.lane-none)')).toHaveCount(1);
   // A lane must run unbroken through a row, so each cell covers its row from border to border.
-  const [cell, row] = await Promise.all([hotfix.locator('svg.tree').boundingBox(), hotfix.boundingBox()]);
+  const [cell, row] = await Promise.all([merge.locator('svg.tree').boundingBox(), merge.boundingBox()]);
   assert.ok(cell && row);
   assert.ok(Math.abs(cell.y - row.y) <= 1 && Math.abs(cell.y + cell.height - (row.y + row.height)) <= 1, 'tree cell spans the row');
+  const hotfix = tag;
   await expect(hotfix.locator('.kind > svg')).toBeHidden();
 
   await page.setViewportSize({ width: 420, height: 900 });
@@ -49,7 +68,6 @@ test('the branch tree works with the unread filter and keeps status markers on n
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.getByRole('button', { name: 'Unread only', exact: true }).click();
   await expect(hotfix.locator('svg.tree')).toBeVisible();
-  await expect(hotfix.locator('.row-line3 > .event-origin')).toHaveText('Started at 3f9a2c1, the tip of main');
   await page.setViewportSize({ width: 640, height: 900 });
   await expect(hotfix.locator('svg.tree')).toBeVisible();
   await page.setViewportSize({ width: 390, height: 900 });
@@ -58,7 +76,7 @@ test('the branch tree works with the unread filter and keeps status markers on n
 });
 
 test('linked failures reopen a seen merge in Unread without a duplicate CI row', async t => {
-  const { page, runtime } = await setup(t, true, { highlights: true });
+  const { page, runtime } = await setup(t, true);
   const { store } = runtime;
   store.acknowledge(store.queryActivity.unseenIds({}));
   const ref = 'refs/heads/main';
@@ -117,7 +135,9 @@ test('linked failures reopen a seen merge in Unread without a duplicate CI row',
 });
 
 test("each row's tree node sits on the first line of its kind label wherever the tree shows", async t => {
-  const { page } = await setup(t);
+  const { page, runtime } = await setup(t);
+  runtime.store.insertEvents([failingValidation()]);
+  await page.reload();
   await expect(page.locator('.with-tree .row').first()).toBeVisible();
   for (const width of [800, 1100, 1265]) {
     await page.setViewportSize({ width, height: 900 });
@@ -174,7 +194,7 @@ test('Activity gives wrapped titles room and keeps their facts line under them o
         buildId: 9001,
         reason: 'pullRequest',
         status: 'completed',
-        result: 'succeeded',
+        result: 'failed',
         pullRequest: {
           id: 21432,
           sourceRefName: `refs/heads/${longBranch}`,
@@ -182,6 +202,24 @@ test('Activity gives wrapped titles room and keeps their facts line under them o
         },
       },
     },
+    failingValidation(),
+    // A PR that was opened and merged adds its own lane, so the tree holds four.
+    ...(['active', 'completed'] as const).map((status, index): ActivityEvent => ({
+      id: `lane-pr-${status}`,
+      repoId: 'demo-orders',
+      kind: 'pr',
+      title: 'PR 600 · Add a lane',
+      branch: 'feature/lane',
+      time: new Date(Date.now() - (40 - index * 20) * 60_000).toISOString(),
+      observedAt: new Date(Date.now() - (40 - index * 20) * 60_000).toISOString(),
+      data: {
+        pullRequestId: 600,
+        status,
+        sourceRefName: 'refs/heads/feature/lane',
+        targetRefName: 'refs/heads/main',
+        ...(status === 'completed' ? { mergeCommit: '7'.repeat(40) } : {}),
+      },
+    })),
   ]);
   await page.reload();
   const longTitle = page.locator('li[data-event-id="long-title-pr"] .feed-title .title');
@@ -306,7 +344,12 @@ test('Activity keeps the branch tree while exposing merge status, CI and push co
   const passing = page.locator('li[data-event-id="seen-passing-run"]');
   const seen = merge.locator('.seen-toggle');
   await expect(passing).toHaveCount(0);
+  // The failed run after the merge folds into the merge row, which it leaves unread.
+  await expect(failure).toHaveCount(0);
+  await expect(seen).toHaveAttribute('aria-pressed', 'false');
+  await seen.click();
   await expect(seen).toHaveAttribute('aria-pressed', 'true');
+  assert.equal(runtime.store.getEvent('failed-after-merge')?.seen, true);
   await seen.click();
   await expect(seen).toHaveAttribute('aria-pressed', 'false');
   await expect(passing).toHaveCount(0);
@@ -346,10 +389,9 @@ test('Activity keeps the branch tree while exposing merge status, CI and push co
     )
     .toBe(true);
   await expect(merge.getByRole('button', { name: /Post-merge CI.*failed/ })).toBeVisible();
-  await expect(failure.locator('svg.tree rect.ci-node')).toBeVisible();
   await expect(page.locator('svg.tree .default-lane').first()).toHaveCSS('stroke-width', '2.5px');
 
-  const push = page.locator('li[data-event-id="demo-push-1"]');
+  const push = page.locator('li[data-event-id="demo-push-3"]');
   const loadCommits = push.getByRole('button', { name: 'Load commits', exact: true });
   await loadCommits.focus();
   await page.keyboard.press('Enter');
@@ -358,13 +400,13 @@ test('Activity keeps the branch tree while exposing merge status, CI and push co
   await expect(page).toHaveURL(/#activity$/);
   await capture(page, 'activity-tree-redesign-desktop.png');
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(failure.locator('.kind')).toHaveText('CI failed');
+  await expect(merge.locator('.ci-run.crit')).toContainText('failed');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await capture(page, 'activity-tree-redesign-mobile.png');
 });
 
 test('Activity shows only highlights and links a landing and quieter CI to its details', async t => {
-  const { page, runtime } = await setup(t, true, { highlights: true });
+  const { page, runtime } = await setup(t, true);
   const head = 'c'.repeat(40);
   const base = { repoId: 'demo-billing', branch: 'main', time: new Date().toISOString() };
   const main = 'refs/heads/main';
@@ -627,12 +669,12 @@ test('Activity starts each local day with a header that the lanes run through an
   await expect(imported.locator('.rowact > time')).toHaveCount(2);
   await expect(imported.locator('.seen-toggle, [aria-pressed], input[type="checkbox"]')).toHaveCount(0);
   // A header is not a row: rows, row IDs, the group count and Seen toggles leave it out, and it holds nothing to act on.
-  await expect(list.locator('li.row')).toHaveCount(9);
-  await expect(list.locator('li[data-event-id]')).toHaveCount(9);
-  await expect(list.locator('.seen-toggle')).toHaveCount(9);
-  await expect(activity.locator('summary .pill')).toHaveText('9');
+  await expect(list.locator('li.row')).toHaveCount(8);
+  await expect(list.locator('li[data-event-id]')).toHaveCount(8);
+  await expect(list.locator('.seen-toggle')).toHaveCount(8);
+  await expect(activity.locator('summary .pill')).toHaveText('8');
   await expect(list.locator('li.day :is(a, button, input, [tabindex])')).toHaveCount(0);
-  await expect(list.locator('li.row > svg.tree')).toHaveCount(9);
+  await expect(list.locator('li.row > svg.tree')).toHaveCount(8);
   // A row shows only its clock under its day header; the full date stays in the title.
   const time = list.locator('li[data-event-id="yesterday-merge"] .rowact time');
   await expect(time).toHaveText(
@@ -749,6 +791,7 @@ test('at 360px a long vote tally wraps and the named votes shrink, so both stay 
         targetRefName: 'refs/heads/main',
         reviewers: votes,
         voteChanges: votes,
+        fork: { repository: 'example-fork', project: 'Example' },
       },
     },
   ]);
@@ -767,8 +810,8 @@ test('at 360px a long vote tally wraps and the named votes shrink, so both stay 
   });
   assert.deepEqual(outside, [], 'controls that reach past the row');
   // A plain note on line 3 that names several branches wraps, and its token grows with it.
-  const note = page.locator('li.row .row-line3 > .token.plain').first();
-  await expect(note).toContainText('Started at');
+  const note = pr.locator('.row-line3 > .token.plain').first();
+  await expect(note).toContainText('From fork example-fork');
   const placement = await note.evaluate(token => {
     token.lastElementChild!.textContent =
       'Started at 3f9a2c1, which feature/one-long-branch-name, feature/another-long-branch-name and main all held';
@@ -789,29 +832,26 @@ test('line 3 holds tokens of one shape in a fixed order, opens what they open un
   const { page } = await awkwardFixture(t);
   const line3 = (id: string) => page.locator(`li[data-event-id="${id}"] .subject > .row-line3`);
   const tokens = (id: string) => line3(id).locator(':scope > .token');
-  // An unread merged PR from a fork: its linked push in the unread blue, then where it came from, which is plain text.
-  await expect(tokens('fork-merge')).toHaveText(['Linked push · unread ›', 'From fork data-sandbox in Team Project']);
-  await expect(tokens('fork-merge').first()).toHaveClass(/\bunread\b/);
-  await expect(tokens('fork-merge').nth(1)).toHaveClass(/\bplain\b/);
-  await expect(tokens('fork-merge').nth(1).locator('xpath=self::button')).toHaveCount(0);
-  // A one-line note sits on the same centre line as the token beside it, its icon too.
+  // An unread merged PR from a fork says where it came from, which is plain text.
+  await expect(tokens('fork-merge')).toHaveText(['From fork data-sandbox in Team Project']);
+  await expect(tokens('fork-merge').first()).toHaveClass(/\bplain\b/);
+  await expect(tokens('fork-merge').first().locator('xpath=self::button')).toHaveCount(0);
+  // A one-line note keeps its text and icon on the centre line of its token.
   const centres = await line3('fork-merge').evaluate(line => {
     const centre = (element: Element | Range) => {
       const box = element.getBoundingClientRect();
       return box.top + box.height / 2;
     };
-    const [linked, note] = [...line.querySelectorAll(':scope > .token')];
+    const [note] = [...line.querySelectorAll(':scope > .token')];
     const text = document.createRange();
     text.selectNodeContents(note!.lastElementChild!);
-    return [centre(linked!), centre(text), centre(note!.querySelector('svg')!)];
+    return [centre(note!), centre(text), centre(note!.querySelector('svg')!)];
   });
   for (const value of centres.slice(1)) assert.ok(Math.abs(value - centres[0]!) <= 1, `centres ${centres.join(', ')}`);
   // A CI run with three updates offers them as a token in the unread blue.
   await expect(tokens('nightly-completed')).toHaveText(['3 updates ›']);
   await expect(tokens('nightly-completed')).toHaveClass(/\bunread\b/);
   await expect(tokens('incremental-push')).toHaveText(['Load commits']);
-  // A listed new branch keeps its caveat on line 2, so where it started goes to line 3.
-  await expect(tokens('incremental-branch')).toHaveText([/^Started at /]);
   await expect(line3('long-merge')).toHaveCount(0);
   await expect(page.locator('li[data-event-id="long-merge"] .row-extra')).toHaveCount(0);
   // Every token has the same shape.
@@ -824,19 +864,15 @@ test('line 3 holds tokens of one shape in a fixed order, opens what they open un
   assert.ok(shapes.length >= 3);
   assert.equal(new Set(shapes).size, 1, `token shapes: ${shapes.join(', ')}`);
   // A token opens its panel under line 3 and says so.
-  const linked = page.locator('li[data-event-id="fork-merge"]').getByRole('button', { name: 'Linked push · unread', exact: true });
-  await expect(linked).toHaveAttribute('aria-expanded', 'false');
-  await linked.click();
-  await expect(linked).toHaveAttribute('aria-expanded', 'true');
-  const view = page.locator('li[data-event-id="fork-merge"]').getByRole('button', { name: 'View push to main' });
-  await expect(view).toBeVisible();
-  const below = async (id: string, panel: typeof view) => {
+  const below = async (id: string, panel: Locator) => {
     const [line, box] = await Promise.all([line3(id).boundingBox(), panel.boundingBox()]);
     return !!line && !!box && box.y >= line.y + line.height - 1;
   };
-  assert.ok(await below('fork-merge', view), 'the linked push opens under line 3');
   const trail = page.locator('li[data-event-id="nightly-completed"]');
-  await trail.getByRole('button', { name: '3 updates', exact: true }).click();
+  const updates = trail.getByRole('button', { name: '3 updates', exact: true });
+  await expect(updates).toHaveAttribute('aria-expanded', 'false');
+  await updates.click();
+  await expect(updates).toHaveAttribute('aria-expanded', 'true');
   await expect(trail.locator('.trail li')).toHaveCount(3);
   assert.ok(await below('nightly-completed', trail.locator('.trail ol')), 'the trail opens under line 3');
   const push = page.locator('li[data-event-id="incremental-push"]');
@@ -1033,18 +1069,19 @@ test('each rare piece of a row has its place', async t => {
   const rewrite = row('rewrite-push').locator('.row-head > .subref > .status-chip.warn');
   await expect(rewrite).toHaveText('History rewritten · 2 commits dropped');
   // The "N new" pill sits on line 1, in the title.
-  await expect(row('fork-merge').locator('.feed-title .title > .new-count')).toHaveText('2 new');
+  await expect(row('nightly-completed').locator('.feed-title .title > .new-count')).toHaveText('3 new');
   // A CI run on a pull request ref names the PR with a chip on line 2.
   await expect(row('pr-ref-ci').locator('.row-head > .subref .ref-pr')).toHaveText(' · PR 21950');
   await expect(row('pr-ref-ci').locator('.row-head > .subref .ref-pr')).toBeVisible();
-  // Where a listed branch started is a plain note on line 3.
-  await expect(row('incremental-branch').locator('.row-line3 > .token.plain.event-origin')).toHaveText(/^Started at /);
-  // In full history a failed run links to the change it tested from its trouble line.
+  // A failed run after a merge folds into the merged PR; listed among CI runs it links to the change it tested.
+  await expect(row('mixed-dbt')).toHaveCount(0);
+  await selectActivityType(page, 'CI runs');
   const host = row('mixed-dbt').locator('.subject > .ci-trouble > .ci-host');
   await expect(host).toHaveText('View tested change');
   await host.click();
   await expect(page).toHaveURL(/#event\/mixed-merge$/);
   await page.getByRole('link', { name: /Back to Activity/ }).click();
+  await selectActivityType(page, 'All types');
   // An imported row has no Seen toggle, only the space one would take.
   await page.locator('details[data-group="imported-history"] > summary').click();
   const imported = row('imported-push');
@@ -1054,7 +1091,7 @@ test('each rare piece of a row has its place', async t => {
 });
 
 test('a PR already open before monitoring shows in Imported history with its branch CI', async t => {
-  const { page, runtime } = await setup(t, true, { highlights: true });
+  const { page, runtime } = await setup(t, true);
   const ref = 'refs/heads/feature/example-change';
   const head = 'e'.repeat(40);
   const base = { repoId: 'demo-billing', branch: 'feature/example-change', imported: true, seen: true };
@@ -1098,7 +1135,7 @@ test('a PR already open before monitoring shows in Imported history with its bra
 });
 
 test('live pushes to an open PR show as one unread New revision row in Activity', async t => {
-  const { page, runtime } = await setup(t, true, { highlights: true });
+  const { page, runtime } = await setup(t, true);
   const ref = 'refs/heads/feature/example-change';
   const snapshot = (id: string, minute: number, sourceCommit: string, imported = false) => ({
     repoId: 'demo-billing',
@@ -1129,7 +1166,7 @@ test('live pushes to an open PR show as one unread New revision row in Activity'
 });
 
 test('a failed CI run on a tag links to the tag it tested', async t => {
-  const { page, runtime } = await setup(t, true, { highlights: true });
+  const { page, runtime } = await setup(t, true);
   const commit = 'f'.repeat(40);
   const base = { repoId: 'demo-billing', seen: false, imported: false };
   runtime.store.insertEvents([

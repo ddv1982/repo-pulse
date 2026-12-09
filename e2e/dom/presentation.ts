@@ -22,6 +22,7 @@ import type { PageState } from '../../src/ui/refresh.ts';
 import { renderGitGraph } from '../../src/ui/git-graph.ts';
 import { parse, one, all, row, text, textIncludingHidden, type DomElement, type DomRoot } from '../fixtures/dom.ts';
 import { present, stub } from '../../test/fixtures/typed.ts';
+import { mainPush } from '../fixtures/ui-app.ts';
 
 /** Line 2 of a row as `class: text` per token, without screen-reader text, so a test reads its order and wording. */
 const facts = async (doc: DomRoot, id: string) =>
@@ -131,12 +132,13 @@ function fixture(): Fixture {
         observedAt: '2026-11-17T10:00:00Z',
         data: { ...event.data, status: 'notStarted' },
       },
+      // Activity lists a run of its own while it fails, so the grouped run ends failed.
       {
         ...event,
-        id: 'running',
+        id: 'failed',
         time: '2026-11-17T10:01:00Z',
         observedAt: '2026-11-17T10:01:00Z',
-        data: { ...event.data, status: 'inProgress' },
+        data: { ...event.data, status: 'completed', result: 'failed' },
       },
     ],
   };
@@ -165,13 +167,13 @@ const rowIds = async (t: TestContext, markup: string) =>
 /** An element's classes, sorted, so a test can state them exactly without depending on their order. */
 const classes = async (element: DomElement) => (await element.classes()).sort();
 
-test('one running build counts as one item and two updates; zero summary values stay neutral', async t => {
+test('one failing build counts as one item and two updates; zero summary values stay neutral', async t => {
   const state = fixture();
   const markup = renderFeed(state, view);
   const doc = parse(t, markup);
   assert.match(await text(doc), /1 new item/);
   assert.match(await text(doc), /2 updates/);
-  assert.match(await text(doc), /1 running/);
+  assert.match(await text(doc), /1 failed/);
   assert.equal((await all(doc, '.val.zero')).length, 3);
   assert.equal((await all(doc, '.row')).length, 1);
   assert.equal((await all(doc, '.bar')).length, 0);
@@ -191,8 +193,8 @@ test('detail has readable labels, exact group IDs and abbreviated copyable commi
   assert.match(await text(doc), /Update history/);
   // Marking the detail seen acts on exactly the grouped updates.
   assert.deepEqual(JSON.parse(present(await one(doc, '[data-action="ack-item"]').getAttribute('data-event-ids'))).sort(), [
+    'failed',
     'queued',
-    'running',
   ]);
 });
 
@@ -251,13 +253,29 @@ test('a completed pull request detail offers a switch to the branch it merged in
   assert.doesNotMatch(await text(parse(t, renderDetail(pr, { ...state, demo: true }, null))), /Switch to/);
 });
 
-test('Activity shows ordinary pushes, hotfixes, and new branches in source-time order', async t => {
+test('Activity shows default branch pushes, hotfix PRs, and tags in source-time order', async t => {
   const state = fixture();
   const event = { repoId: 'r', kind: 'push', seen: false, imported: false, summary: 'Branch updated' } satisfies Event;
   state.events = [
-    { ...event, id: 'ordinary', branch: 'feature/new', title: 'Ordinary push', time: '2026-11-17T10:02:00Z' },
-    { ...event, id: 'priority', branch: 'hotfix/fix', title: 'Priority push', time: '2026-11-17T10:01:00Z' },
-    { ...event, id: 'branch', kind: 'branch-created', branch: 'feature/newest', title: 'New branch', time: '2026-11-17T10:00:00Z' },
+    { ...event, id: 'ordinary', branch: 'main', title: 'Ordinary push', time: '2026-11-17T10:02:00Z', data: mainPush('ordinary') },
+    {
+      ...event,
+      id: 'priority',
+      kind: 'pr',
+      branch: 'hotfix/fix',
+      title: 'PR 5 · Priority fix',
+      time: '2026-11-17T10:01:00Z',
+      data: { pullRequestId: 5, status: 'active', sourceRefName: 'refs/heads/hotfix/fix', targetRefName: 'refs/heads/main' },
+    },
+    {
+      ...event,
+      id: 'branch',
+      kind: 'tag',
+      branch: 'v1',
+      title: 'New tag · v1',
+      time: '2026-11-17T10:00:00Z',
+      data: { evidence: 'push', change: 'created', name: 'refs/tags/v1', newObjectId: 'a'.repeat(40) },
+    },
   ];
   assert.deepEqual(await rowIds(t, renderFeed(state, view)), ['ordinary', 'priority', 'branch']);
   assert.deepEqual(await rowIds(t, renderFeed(state, { ...view, unseenOnly: false })), ['ordinary', 'priority', 'branch']);
@@ -287,13 +305,23 @@ test('a CI run shows its pipeline name in feed and detail, also for a stored row
 test('row status washes are independent of unseen flags and failure classification', async t => {
   const state = fixture();
   state.events = [
+    // Activity lists the deletion of a branch whose PR was still open.
+    stub<ActivityEvent>({
+      id: 'open-pr',
+      repoId: 'r',
+      kind: 'pr',
+      title: 'PR 6 · Old hotfix',
+      branch: 'hotfix/old',
+      seen: true,
+      data: { pullRequestId: 6, status: 'active', sourceRefName: 'refs/heads/hotfix/old', targetRefName: 'refs/heads/main' },
+    }),
     stub<ActivityEvent>({
       id: 'deleted',
       repoId: 'r',
       kind: 'branch-deleted',
       title: 'Deleted',
       branch: 'hotfix/old',
-      data: { evidence: 'push' },
+      data: { evidence: 'push', name: 'refs/heads/hotfix/old' },
     }),
     stub<ActivityEvent>({
       id: 'failed',
@@ -309,27 +337,41 @@ test('row status washes are independent of unseen flags and failure classificati
   assert.equal(await text(label), 'Branch deleted');
   assert.deepEqual(await classes(row(doc, 'deleted')), ['new', 'row', 'tone-crit']);
   assert.deepEqual(await classes(row(doc, 'failed')), ['crit', 'new', 'row', 'tone-crit']);
-  assert.equal((await all(parse(t, renderDetail(present(state.events[0]), state)), '.status-chip.crit')).length, 1);
+  assert.equal((await all(parse(t, renderDetail(present(state.events[1]), state)), '.status-chip.crit')).length, 1);
 });
 
 test('a branch row from a push does not repeat its label on line 2; a listed branch keeps its caveat', async t => {
   const state = fixture();
   const base = { repoId: 'r', seen: false, imported: false, time: '2026-11-17T10:00:00Z', actor: 'Ana' };
   state.events = [
-    { ...base, id: 'created', kind: 'branch-created', branch: 'a', title: 'New branch · a', data: { evidence: 'push' } },
-    { ...base, id: 'deleted', kind: 'branch-deleted', branch: 'b', title: 'Branch deleted', data: { evidence: 'push' } },
+    // Activity lists the deletion of a branch whose PR was still open.
+    {
+      ...base,
+      id: 'open-pr',
+      kind: 'pr',
+      branch: 'b',
+      title: 'PR 6 · B',
+      seen: true,
+      data: { pullRequestId: 6, status: 'active', sourceRefName: 'refs/heads/b', targetRefName: 'refs/heads/main' },
+    },
+    {
+      ...base,
+      id: 'deleted',
+      kind: 'branch-deleted',
+      branch: 'b',
+      title: 'Branch deleted',
+      data: { evidence: 'push', name: 'refs/heads/b' },
+    },
     { ...base, id: 'listed', kind: 'branch-created', branch: 'c', title: 'Branch first seen · c', data: { evidence: 'refs' } },
   ];
   const doc = parse(t, renderFeed(state, view));
-  for (const id of ['created', 'deleted']) assert.deepEqual(await facts(doc, id), ['ref-actor: pushed by Ana'], id);
-  assert.deepEqual(await facts(doc, 'listed'), [
-    'ref-target: c',
-    'ref-actor: pushed by Ana',
-    'ref-summary: First seen remotely; creation time not supplied',
-  ]);
+  assert.deepEqual(await facts(doc, 'deleted'), ['ref-actor: pushed by Ana']);
+  // Activity lists no new branch; its detail keeps the caveat.
+  assert.equal((await all(doc, 'li[data-event-id="listed"]')).length, 0);
+  assert.match(await text(parse(t, renderDetail(present(state.events[2]), state))), /First seen remotely; creation time not supplied/);
 });
 
-test('both activity views draw a branch tree with the fork evidence in the row text', async t => {
+test('both activity views draw a branch tree and offer its lane key', async t => {
   const state = fixture();
   const base = { repoId: 'r', actor: 'Developer', seen: false, imported: false, branch: 'feature/a' };
   state.events = [
@@ -352,13 +394,23 @@ test('both activity views draw a branch tree with the fork evidence in the row t
       observedAt: '2026-11-17T10:01:30Z',
       data: { pullRequestId: 8, status: 'active', targetRefName: 'refs/heads/main' },
     },
+    // Activity lists no new branch, so a failing validation of PR 7 stands for the branch's earlier row.
     {
       ...base,
       id: 'branch',
-      kind: 'branch-created',
+      kind: 'build',
+      title: 'CI',
+      branch: 'refs/pull/7/merge',
       time: '2026-11-17T10:01:00Z',
       observedAt: '2026-11-17T10:01:00Z',
-      data: { name: 'refs/heads/feature/a', evidence: 'refs' },
+      data: {
+        buildId: 70,
+        status: 'completed',
+        result: 'failed',
+        reason: 'pullRequest',
+        sourceBranch: 'refs/pull/7/merge',
+        pullRequest: { id: 7, sourceRefName: 'refs/heads/feature/a', targetRefName: 'refs/heads/main' },
+      },
     },
   ];
   const doc = parse(t, renderFeed(state, { ...view, unseenOnly: false }));
@@ -366,9 +418,6 @@ test('both activity views draw a branch tree with the fork evidence in the row t
   const cells = await all(doc, 'svg.tree');
   assert.equal(cells.length, 3);
   assert.ok((await Promise.all(cells.map(cell => cell.getAttribute('aria-hidden')))).every(value => value === 'true'));
-  const assumed = one(doc, 'svg.tree path.assumed');
-  assert.ok((await classes(assumed)).some(name => /^lane-\d$/.test(name)));
-  assert.equal(await assumed.getAttribute('d'), 'M15 18C15 9 5 9 5 0');
   const ring = one(doc, 'svg.tree circle.hole');
   assert.ok((await classes(ring)).some(name => /^lane-\d$/.test(name)));
   assert.deepEqual(await Promise.all(['cx', 'cy', 'r'].map(name => ring.getAttribute(name))), ['5', '0', '3.75']);
@@ -376,10 +425,7 @@ test('both activity views draw a branch tree with the fork evidence in the row t
   assert.equal((await all(standalone, 'svg.tree line')).length, 1, 'the unrelated lane still passes the row');
   assert.equal((await all(standalone, 'svg.tree circle.hole')).length, 0);
   assert.equal((await all(standalone, '.kind > .standalone-pr-ring')).length, 0);
-  assert.equal(await text(one(standalone, '.kind')), 'Open PR');
-  const origin = one(row(doc, 'branch'), '.event-origin');
-  assert.equal(await text(origin), 'PR 7 targets main, origin not checked');
-  assert.equal(await one(origin, 'svg').getAttribute('aria-hidden'), 'true');
+  assert.equal(await text(one(standalone, '.kind')), 'Ready for review');
   const guide = one(doc, '.activity-graph-guide');
   assert.equal(await text(one(guide, 'summary')), 'Activity lane key');
   assert.equal(await one(guide, 'a').getAttribute('href'), '#graph');
@@ -387,11 +433,10 @@ test('both activity views draw a branch tree with the fork evidence in the row t
   const updates = parse(t, renderFeed(state, view));
   assert.equal((await all(updates, '.row')).length, 3);
   assert.equal((await all(updates, 'svg.tree')).length, 3);
-  assert.equal(await text(one(row(updates, 'branch'), '.event-origin')), 'PR 7 targets main, origin not checked');
   state.events = state.events.filter(event => event.id === 'standalone-pr');
   const detachedOnly = parse(t, renderFeed(state, view));
   assert.equal((await all(detachedOnly, '.activity-graph-guide')).length, 0);
-  assert.equal(await text(one(row(detachedOnly, 'standalone-pr'), '.kind')), 'Open PR');
+  assert.equal(await text(one(row(detachedOnly, 'standalone-pr'), '.kind')), 'Ready for review');
 });
 
 test('a CI run on a pull request ref names the source branch and the pull request once the PR is known', async t => {
@@ -408,9 +453,14 @@ test('a CI run on a pull request ref names the source branch and the pull reques
     {
       ...run,
       id: 'known',
-      data: { buildId: 1, pullRequest: { id: 7, sourceRefName: 'refs/heads/feature/a', targetRefName: 'refs/heads/main' } },
+      data: {
+        buildId: 1,
+        status: 'completed',
+        result: 'failed',
+        pullRequest: { id: 7, sourceRefName: 'refs/heads/feature/a', targetRefName: 'refs/heads/main' },
+      },
     },
-    { ...run, id: 'unknown', branch: 'refs/pull/8/merge', data: { buildId: 2 } },
+    { ...run, id: 'unknown', branch: 'refs/pull/8/merge', data: { buildId: 2, status: 'completed', result: 'failed' } },
   ];
   const doc = parse(t, renderFeed(state, view));
   /** The row's branch token: its full name on hover, a hidden icon, and a screen-reader label before the name. */
@@ -454,25 +504,45 @@ test('a row names its repository only when more than one repository is shown', a
 test('a generic branch row leads with its ref and a descriptive title keeps the ref below', async t => {
   const state = fixture();
   const base = { repoId: 'r', seen: false, imported: false, time: '2026-11-17T10:00:00Z', actor: 'Ana' };
+  // Activity lists pushes to the default branch and the deletion of a branch whose PR was still open.
   state.events = [
-    { ...base, id: 'push', kind: 'push', branch: 'feature/a', title: 'Ana pushed to feature/a', data: {} },
-    { ...base, id: 'counted', kind: 'push', branch: 'fix/b', title: '2 commits pushed to fix/b', data: {} },
-    { ...base, id: 'created', kind: 'branch-created', branch: 'feature/b', title: 'New branch · feature/b', data: {} },
-    { ...base, id: 'bare', kind: 'branch-created', branch: 'feature/e', title: 'feature/e', data: {} },
-    { ...base, id: 'deleted', kind: 'branch-deleted', branch: 'feature/c', title: 'Branch deleted', data: {} },
-    { ...base, id: 'old-push', kind: 'push', branch: 'feature/d', title: 'Ana pushed', data: {} },
-    { ...base, id: 'other-ref', kind: 'push', branch: 'main', title: 'Ana pushed to main-old', data: {} },
-    { ...base, id: 'pr', kind: 'pr', branch: 'main', title: 'PR 3 · Fix main menu', data: { id: 3 } },
-    { ...base, id: 'build', kind: 'build', branch: 'main', title: 'main CI · 1', data: { buildId: 1 } },
+    { ...base, id: 'push', kind: 'push', branch: 'main', title: 'Ana pushed to main', data: mainPush('push') },
+    { ...base, id: 'counted', kind: 'push', branch: 'main', title: '2 commits pushed to main', data: mainPush('counted') },
+    {
+      ...base,
+      id: 'open-pr',
+      kind: 'pr',
+      branch: 'feature/c',
+      title: 'PR 2 · C',
+      seen: true,
+      data: { pullRequestId: 2, status: 'active', sourceRefName: 'refs/heads/feature/c', targetRefName: 'refs/heads/main' },
+    },
+    {
+      ...base,
+      id: 'deleted',
+      kind: 'branch-deleted',
+      branch: 'feature/c',
+      title: 'Branch deleted',
+      data: { name: 'refs/heads/feature/c' },
+    },
+    { ...base, id: 'old-push', kind: 'push', branch: 'main', title: 'Ana pushed', data: mainPush('old-push') },
+    { ...base, id: 'other-ref', kind: 'push', branch: 'main', title: 'Ana pushed to main-old', data: mainPush('other-ref') },
+    { ...base, id: 'pr', kind: 'pr', branch: 'main', title: 'PR 3 · Fix main menu', data: { pullRequestId: 3, status: 'active' } },
+    {
+      ...base,
+      id: 'build',
+      kind: 'build',
+      branch: 'main',
+      title: 'main CI · 1',
+      data: { buildId: 1, status: 'completed', result: 'failed' },
+    },
   ];
   const doc = parse(t, renderFeed(state, view));
   for (const [id, title, name] of [
-    ['push', 'feature/a', ''],
-    ['counted', '2 commits pushed', 'fix/b'],
-    ['created', 'feature/b', ''],
-    ['bare', 'feature/e', ''],
+    ['push', 'main', ''],
+    ['counted', '2 commits pushed', 'main'],
     ['deleted', 'feature/c', ''],
-    ['old-push', 'feature/d', ''],
+    ['old-push', 'main', ''],
     ['other-ref', 'Pushed to main-old', 'main'],
     ['pr', 'PR 3 · Fix main menu', 'main'],
     ['build', 'main CI · 1', 'main'],
@@ -482,7 +552,7 @@ test('a generic branch row leads with its ref and a descriptive title keeps the 
     else assert.equal((await all(row(doc, id), '.row-head .ref-name')).length, 0, id);
   }
   // The Seen button keeps the full title, so its accessible name still says which branch.
-  assert.equal(await one(row(doc, 'push'), '.seen-toggle').getAttribute('aria-label'), 'Seen: Ana pushed to feature/a');
+  assert.equal(await one(row(doc, 'push'), '.seen-toggle').getAttribute('aria-label'), 'Seen: Ana pushed to main');
 });
 
 test('a push that names several branches keeps its title and shows no single branch token', async t => {
@@ -496,13 +566,18 @@ test('a push that names several branches keeps its title and shows no single bra
       imported: false,
       time: '2026-11-17T10:00:00Z',
       actor: 'Ana',
-      branch: 'feature/a',
-      title: 'Ana pushed to feature/a, feature/b',
-      data: {},
+      branch: 'main',
+      title: 'Ana pushed to main, feature/b',
+      data: {
+        refUpdates: [
+          { name: 'refs/heads/main', oldObjectId: '1'.repeat(40), newObjectId: '2'.repeat(40) },
+          { name: 'refs/heads/feature/b', oldObjectId: '1'.repeat(40), newObjectId: '2'.repeat(40) },
+        ],
+      },
     },
   ];
   const doc = parse(t, renderFeed(state, view));
-  assert.equal(await text(one(doc, '.title')), 'Pushed to feature/a, feature/b');
+  assert.equal(await text(one(doc, '.title')), 'Pushed to main, feature/b');
   assert.deepEqual(await facts(doc, 'multi'), ['ref-actor: pushed by Ana']);
   assert.equal(await text(one(doc, '.ref-actor .actor')), 'Ana');
   assert.equal((await all(doc, '.row time')).length, 1);
@@ -537,8 +612,8 @@ test('line 2 says where, who with their role, then the summary, and the right ce
         fork: { repository: 'Up-fork' },
       },
     },
-    { ...base, id: 'push', kind: 'push', branch: 'feature/c', title: 'Ana pushed to feature/c', summary: 'Tidy up', data: {} },
-    { ...base, id: 'linked', kind: 'push', branch: 'main', title: 'Cleanup push', actor: 'Ed', summary: 'Merge', data: {} },
+    { ...base, id: 'push', kind: 'push', branch: 'main', title: 'Ana pushed to main', summary: 'Tidy up', data: mainPush('push') },
+    { ...base, id: 'linked', kind: 'push', branch: 'main', title: 'Cleanup push', actor: 'Ed', summary: 'Merge', data: mainPush('linked') },
     {
       ...base,
       id: 'tag',
@@ -556,9 +631,31 @@ test('line 2 says where, who with their role, then the summary, and the right ce
       actor: 'Unknown',
       data: { evidence: 'push', change: 'moved', oldObjectId: '3f9a2c1', newObjectId: '8d41e07' },
     },
-    { ...base, id: 'created', kind: 'branch-created', branch: 'feature/b', title: 'New branch · feature/b', data: { evidence: 'push' } },
-    { ...base, id: 'deleted', kind: 'branch-deleted', branch: 'feature/d', title: 'Branch deleted', data: { evidence: 'push' } },
-    { ...base, id: 'build', kind: 'build', branch: 'main', title: 'CI · 1', actor: 'Bo', data: { buildId: 1, reason: 'manual' } },
+    // Activity lists the deletion of a branch whose PR was still open.
+    {
+      ...pr,
+      id: 'open-pr',
+      branch: 'feature/d',
+      title: 'PR 4 · D',
+      data: { pullRequestId: 4, status: 'active', sourceRefName: 'refs/heads/feature/d', targetRefName: 'refs/heads/main' },
+    },
+    {
+      ...base,
+      id: 'deleted',
+      kind: 'branch-deleted',
+      branch: 'feature/d',
+      title: 'Branch deleted',
+      data: { evidence: 'push', name: 'refs/heads/feature/d' },
+    },
+    {
+      ...base,
+      id: 'build',
+      kind: 'build',
+      branch: 'main',
+      title: 'CI · 1',
+      actor: 'Bo',
+      data: { buildId: 1, reason: 'manual', status: 'completed', result: 'failed' },
+    },
   ];
   const doc = parse(t, renderFeed(state, { ...view, unseenOnly: false }));
   const expected: [string, string[]][] = [
@@ -575,7 +672,6 @@ test('line 2 says where, who with their role, then the summary, and the right ce
     ['tag', ['ref-actor: pushed by Ana', 'ref-summary: Points at aaaaaaa']],
     // An unknown actor has no role to name, so line 2 says Unknown without one.
     ['moved', ['ref-actor: Unknown', 'ref-summary: 3f9a2c1 → 8d41e07']],
-    ['created', ['ref-actor: pushed by Ana']],
     ['deleted', ['ref-actor: pushed by Ana']],
     ['build', ['ref-target: main', 'ref-actor: requested by Bo', 'ref-summary: Triggered manually']],
   ];
@@ -627,7 +723,8 @@ test('a PR row lists each vote change on its own and names a fork source on the 
         ],
       },
     },
-    { ...base, id: 'target', data: { id: 4, status: 'active', isDraft: true, targetRefName: 'refs/heads/main', fork } },
+    // Activity lists a PR once it is ready for review, not while it is a draft.
+    { ...base, id: 'target', data: { id: 4, status: 'active', targetRefName: 'refs/heads/main', fork } },
   ];
   const doc = parse(t, renderFeed(state, view));
   // Line 2 counts the votes; the count opens the named votes under line 2, and the names appear nowhere else.
@@ -791,7 +888,16 @@ test('Activity distinguishes tag events and tag builds from branch activity', as
   const time = '2026-11-17T10:00:00Z';
   const ref = 'refs/tags/v1';
   state.events = [
-    { id: 'tag-build', kind: 'build', repoId: 'r', title: 'Release CI', branch: ref, time, data: { sourceBranch: ref } },
+    // Activity lists a run of its own only while it fails.
+    {
+      id: 'tag-build',
+      kind: 'build',
+      repoId: 'r',
+      title: 'Release CI',
+      branch: ref,
+      time,
+      data: { sourceBranch: ref, status: 'completed', result: 'failed' },
+    },
     {
       id: 'tag',
       kind: 'tag',
@@ -801,9 +907,18 @@ test('Activity distinguishes tag events and tag builds from branch activity', as
       time,
       data: { evidence: 'push', change: 'created', newObjectId: 'a'.repeat(40) },
     },
-    { id: 'push', kind: 'push', repoId: 'r', title: 'Pushed to hotfix/v1', branch: 'hotfix/v1', time },
-    { id: 'main-1', kind: 'push', repoId: 'r', title: 'Pushed to main', branch: 'main', time },
-    { id: 'main-2', kind: 'push', repoId: 'r', title: 'Pushed to main', branch: 'main', time },
+    // Activity lists no push to another branch, so a lone PR from one stands for a row off any drawn lane.
+    {
+      id: 'push',
+      kind: 'pr',
+      repoId: 'r',
+      title: 'PR 9 · Hotfix v1',
+      branch: 'hotfix/v1',
+      time,
+      data: { pullRequestId: 9, status: 'active', sourceRefName: 'refs/heads/hotfix/v1', targetRefName: 'refs/heads/release' },
+    },
+    { id: 'main-1', kind: 'push', repoId: 'r', title: 'Pushed to main', branch: 'main', time, data: mainPush('main-1') },
+    { id: 'main-2', kind: 'push', repoId: 'r', title: 'Pushed to main', branch: 'main', time, data: mainPush('main-2') },
     {
       id: 'lone-fail',
       kind: 'build',
@@ -811,7 +926,8 @@ test('Activity distinguishes tag events and tag builds from branch activity', as
       title: 'Example CI',
       branch: 'feature/lone',
       time,
-      data: { sourceBranch: 'refs/heads/feature/lone', status: 'completed', result: 'failed' },
+      // Activity lists a failing run on another branch only when its trigger is unknown.
+      data: { status: 'completed', result: 'failed' },
     },
   ];
   const doc = parse(t, renderFeed(state, view));
@@ -838,14 +954,26 @@ test('a grouped row counts its unread updates beside the title only when there i
   state.events = [
     { ...base, id: 'paired-push', kind: 'push', title: 'Cleanup push', data: { pushId: 10001, refUpdates: [ref], commits: [] } },
     { ...base, id: 'paired-deletion', kind: 'branch-deleted', title: 'Branch deleted', data: { pushId: 10001, ...ref } },
+    // Activity lists the deletion because the branch's PR was still open; the unread view hides the seen PR.
+    {
+      ...base,
+      id: 'open-pr',
+      kind: 'pr',
+      title: 'PR 5 · Topic',
+      seen: true,
+      time: '2026-11-17T09:00:00Z',
+      data: { pullRequestId: 5, status: 'active', sourceRefName: 'refs/heads/topic', targetRefName: 'refs/heads/main' },
+    },
   ];
   const doc = parse(t, renderFeed(state, view));
   assert.equal((await all(doc, '.row')).length, 1);
   const count = one(one(doc, '.row'), '.title .new-count');
   assert.equal(await text(count), '2 new');
   assert.deepEqual(await classes(count), ['new-count', 'pill', 'u']);
-  state.events = [present(state.events[0])];
-  assert.equal((await all(parse(t, renderFeed(state, view)), '.new-count')).length, 0);
+  state.events = state.events.filter(event => event.id !== 'paired-push');
+  const single = parse(t, renderFeed(state, view));
+  assert.equal((await all(single, 'li[data-event-id="paired-deletion"]')).length, 1);
+  assert.equal((await all(single, '.new-count')).length, 0);
 });
 
 /** A feed whose rows carry the CI summaries a test gives them, keyed by row ID, in place of what the store found. */
@@ -968,59 +1096,37 @@ test('a CI result with a problem gets one trouble line under line 2 that names e
   assert.equal(await again.getAttribute('title'), 'Passed again after an earlier failure');
 });
 
-test('line 3 puts the update trail, the linked push and the fork origin in that order, and a row without extras has none', async t => {
+test('line 3 puts the update trail before the fork origin, and a row without extras has none', async t => {
   const state = fixture();
   const merge = { ...mergedPr('fork', 9), data: { ...mergedPr('fork', 9).data, fork: { repository: 'Up-fork', project: 'Q' } } };
-  const evidence = { pullRequestId: 9, targetRefName: 'refs/heads/main', mergeCommit: present(merge.data?.mergeCommit) };
-  state.events = [
-    merge,
-    {
-      id: 'push',
-      repoId: 'r',
-      kind: 'push',
-      branch: 'main',
-      seen: false,
-      imported: false,
-      time: '2026-11-17T10:00:00Z',
-      observedAt: '2026-11-17T10:00:00Z',
-      data: {
-        refUpdates: [{ name: 'refs/heads/main', oldObjectId: 'b'.repeat(40), newObjectId: evidence.mergeCommit }],
-        mergeEvidence: { prs: [{ ...evidence, relationship: 'result-introduced' }] },
-      },
-    },
-    mergedPr('plain', 10),
-  ];
+  state.events = [merge, mergedPr('plain', 10)];
   const activity = activityPage(state, { ...view, unseenOnly: false });
   // No stored PR has a trail today; the row is given three updates so that every token kind it can hold shows at once.
   const item = present(activity.items.find(candidate => candidate.id === 'fork'));
   item.events = [item.events[0], item.events[0], item.events[0]].map((event, index) => ({ ...present(event), id: `fork-${index}` }));
   const doc = parse(t, renderPagedFeed({ ...state, activity }, { ...view, unseenOnly: false }));
   const tokens = await all(row(doc, 'fork'), '.subject > .row-line3 > .token');
-  assert.deepEqual(await Promise.all(tokens.map(token => text(token))), [
-    '3 updates ›',
-    'Linked push · unread ›',
-    'From fork Up-fork in Q',
-  ]);
+  assert.deepEqual(await Promise.all(tokens.map(token => text(token))), ['3 updates ›', 'From fork Up-fork in Q']);
   assert.deepEqual(
     await Promise.all(tokens.map(async token => (await classes(token)).filter(name => ['unread', 'plain'].includes(name)).join())),
-    ['unread', 'unread', 'plain'],
+    ['unread', 'plain'],
   );
-  // Each token that opens something names its panel, which follows line 3.
-  for (const token of tokens.slice(0, 2)) {
-    const panel = one(row(doc, 'fork'), `.row-line3 ~ .row-extra > details[id='${await token.getAttribute('aria-controls')}']`);
-    assert.equal(await panel.hasAttribute('open'), false);
-    assert.equal(await one(panel, ':scope > summary').hasAttribute('hidden'), true);
-  }
+  // The trail token names its panel, which follows line 3; the fork origin opens nothing.
+  const panel = one(row(doc, 'fork'), `.row-line3 ~ .row-extra > details[id='${await present(tokens[0]).getAttribute('aria-controls')}']`);
+  assert.equal(await panel.hasAttribute('open'), false);
+  assert.equal(await one(panel, ':scope > summary').hasAttribute('hidden'), true);
+  assert.equal(await present(tokens[1]).hasAttribute('aria-controls'), false);
   assert.equal((await all(row(doc, 'plain'), '.row-line3, .row-extra')).length, 0);
 });
 
 test('a CI row without a known trigger shows no summary line, and the detail page still names the gap', async t => {
   const state = fixture();
   const base = { repoId: 'r', kind: 'build', title: 'CI', time: '2026-11-17T10:00:00Z' } satisfies Event;
+  // Activity lists a run of its own only while it fails.
   state.events = [
-    { ...base, id: 'omitted', data: { buildId: 1, status: 'completed', result: 'succeeded' } },
-    { ...base, id: 'none', data: { buildId: 2, status: 'completed', result: 'succeeded', reason: 'none' } },
-    { ...base, id: 'manual', data: { buildId: 3, status: 'completed', result: 'succeeded', reason: 'manual' } },
+    { ...base, id: 'omitted', data: { buildId: 1, status: 'completed', result: 'failed' } },
+    { ...base, id: 'none', data: { buildId: 2, status: 'completed', result: 'failed', reason: 'none' } },
+    { ...base, id: 'manual', data: { buildId: 3, status: 'completed', result: 'failed', reason: 'manual' } },
   ];
   const markup = String(renderFeed(state, view));
   const doc = parse(t, markup);
@@ -1044,10 +1150,30 @@ test('the summary counts every unread item in scope, not only the loaded rows', 
       repoId: 'r',
       kind: 'push',
       title: `Push ${i}`,
-      branch: `f/${i}`,
+      branch: 'main',
       time: at(i),
+      data: mainPush(`p${i}`),
     })),
-    { id: 'b1', repoId: 'r', kind: 'branch-created', title: 'New branch', branch: 'f/new', time: at(5) },
+    // Activity lists the deletion of a branch whose PR was still open; the PR itself was seen already.
+    {
+      id: 'open-pr',
+      repoId: 'r',
+      kind: 'pr',
+      title: 'PR 5 · Old',
+      branch: 'f/old',
+      seen: true,
+      time: '2026-11-20T09:00:00Z',
+      data: { pullRequestId: 5, status: 'active', sourceRefName: 'refs/heads/f/old', targetRefName: 'refs/heads/main' },
+    },
+    {
+      id: 'b1',
+      repoId: 'r',
+      kind: 'branch-deleted',
+      title: 'Branch deleted',
+      branch: 'f/old',
+      time: at(5),
+      data: { evidence: 'push', name: 'refs/heads/f/old' },
+    },
   ];
   const store = createStore();
   try {
@@ -1060,17 +1186,17 @@ test('the summary counts every unread item in scope, not only the loaded rows', 
     assert.equal(await text(headline), '7 new items');
     assert.ok(!(await headline.hasClass('zero')));
     assert.match(await text(one(summary, '.headline')), /^7 new items · 8 updates/);
-    assert.match(await text(summary), /Showing 2 of 7 items/);
+    assert.match(await text(summary), /Showing 2 of 8 items/);
     /** A count cell's parts in reading order: label, value with its tone, and the line under it if any. */
     const cell = async (kind: string) =>
       Promise.all((await all(summary, `[data-summary-kind="${kind}"] > *`)).map(async part => [await classes(part), await text(part)]));
     const label = (name: string) => [['label'], name];
     assert.deepEqual(await cell('Pushes'), [label('Pushes'), [['t-info', 'val'], '5']]);
-    assert.deepEqual(await cell('Branches'), [label('Branches'), [['t-info', 'val'], '1'], [['sub'], '1 new']]);
+    assert.deepEqual(await cell('Branches'), [label('Branches'), [['t-info', 'val'], '1'], [['sub'], '1 deleted or unlisted']]);
     const ci = one(summary, '[data-summary-kind="CI runs"]');
     assert.equal(await text(one(ci, 'button .label')), 'CI runs');
     assert.equal(await text(one(ci, 'button .val.t-info')), '1');
-    assert.equal(await text(one(ci, '.sub')), '1 running');
+    assert.equal(await text(one(ci, '.sub')), '1 failed');
   } finally {
     store.close();
   }
@@ -1078,15 +1204,33 @@ test('the summary counts every unread item in scope, not only the loaded rows', 
 
 test('only the failed CI count uses the failure color in both summary layouts', async t => {
   const state = fixture();
-  const base = { repoId: 'r', kind: 'build', title: 'CI', time: '2026-11-17T10:00:00Z' } satisfies Event;
+  // Activity lists a run of its own only while it fails; the others enter the CI runs filter through the merge they
+  // tested.
+  const merged = mergedPr('merged', 1);
+  const base = {
+    repoId: 'r',
+    kind: 'build',
+    title: 'CI',
+    branch: 'main',
+    time: '2026-11-17T10:05:00Z',
+    observedAt: '2026-11-17T10:05:00Z',
+  } satisfies Event;
+  const tested = {
+    sourceBranch: 'refs/heads/main',
+    sourceVersion: present(merged.data?.mergeCommit),
+    reason: 'individualCI',
+    buildStartedAt: '2026-11-17T10:01:00Z',
+  };
   state.events = [
-    { ...base, id: 'success', data: { buildId: 1, status: 'completed', result: 'succeeded' } },
-    { ...base, id: 'failed', data: { buildId: 2, status: 'completed', result: 'failed' } },
-    { ...base, id: 'running', data: { buildId: 3, status: 'inProgress' } },
-    { ...base, id: 'queued', data: { buildId: 4, status: 'notStarted' } },
+    merged,
+    { ...base, id: 'success', data: { ...tested, buildId: 1, status: 'completed', result: 'succeeded' } },
+    { ...base, id: 'failed', data: { ...tested, buildId: 2, status: 'completed', result: 'failed' } },
+    { ...base, id: 'running', data: { ...tested, buildId: 3, status: 'inProgress' } },
+    { ...base, id: 'queued', data: { ...tested, buildId: 4, status: 'notStarted' } },
   ];
 
-  const summary = one(parse(t, renderFeed(state, view)), '[aria-label="Activity summary"]');
+  const page = parse(t, renderFeed(state, { ...view, activityFilter: 'build' }));
+  const summary = one(page, '[aria-label="Activity summary"]');
   const cell = one(summary, '[data-summary-kind="CI runs"]');
   assert.equal(await text(one(cell, '.val.t-info')), '4');
   assert.equal(await text(one(cell, '.sub')), '1 running · 1 queued · 1 failed');

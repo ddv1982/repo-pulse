@@ -2,13 +2,25 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
 import { selectActivityType, setup, groupedFixture } from './fixtures/ui-app.ts';
-import { demo, isSeen } from './fixtures/history-app.ts';
-import { capture, gate } from './fixtures/app.ts';
+import { demo } from './fixtures/history-app.ts';
+import { capture, gate, refreshNow } from './fixtures/app.ts';
 import type { ActivityEvent, EventData } from '../src/activity.ts';
 
 test('confirmed branch deletion wording replaces legacy missing titles in rows, filters and detail', async t => {
   const { page, runtime } = await groupedFixture(t);
+  // Activity lists a deletion of a branch whose PR was still open.
   runtime.store.insertEvents([
+    {
+      id: 'finished-pr',
+      repoId: 'demo-orders',
+      kind: 'pr',
+      title: 'PR 46 · Finish hotfix',
+      branch: 'hotfix/finished',
+      time: new Date(Date.now() - 60_000).toISOString(),
+      observedAt: new Date(Date.now() - 60_000).toISOString(),
+      seen: true,
+      data: { pullRequestId: 46, status: 'active', sourceRefName: 'refs/heads/hotfix/finished', targetRefName: 'refs/heads/main' },
+    },
     {
       id: 'branch-deleted',
       repoId: 'demo-orders',
@@ -18,7 +30,7 @@ test('confirmed branch deletion wording replaces legacy missing titles in rows, 
       actor: 'Demo developer',
       time: new Date().toISOString(),
       observedAt: new Date().toISOString(),
-      data: { evidence: 'push', pushId: 801 },
+      data: { evidence: 'push', pushId: 801, name: 'refs/heads/hotfix/finished' },
     },
   ]);
   await page.reload();
@@ -93,7 +105,8 @@ test('a push that rewrote history says so on its row and in how it was merged, a
   await page.locator('details[data-group="imported-history"] > summary').click();
   const rewritten = page.locator('li[data-event-id="demo-history"]');
   await expect(rewritten).toContainText('History rewritten · 2 commits dropped');
-  await expect(page.locator('li[data-event-id="demo-push-1"]')).not.toContainText('History rewritten');
+  await expect(page.locator('li[data-event-id="demo-push-3"]')).toBeVisible();
+  await expect(page.locator('li[data-event-id="demo-push-3"]')).not.toContainText('History rewritten');
   await rewritten.locator('.feed-title').click();
   await expect(page.getByRole('region', { name: 'Push evidence' })).toContainText(
     'main · history rewritten, 2 commits dropped from the old tip',
@@ -176,115 +189,23 @@ test('an open Activity view picks up a seen action in another tab and later merg
     },
   });
   const title = 'Merge of PR 12 pushed to main';
-  await expect(row.getByText('Merge of PR 12 pushed', { exact: true })).toBeVisible({ timeout: 8000 });
+  // A default branch push row leaves merged PRs to their own rows, so only the detail names the PR.
+  await refreshNow(page);
   await expect(row.getByText('Completed PR linked')).toHaveCount(0);
   await expect(row.locator('.ref-actor')).toHaveText('pushed by Azure DevOps service');
-  // The row title leaves the branch to line 2; the detail heading keeps the whole title.
-  await row
-    .getByRole('button', { name: 'Merge of PR 12 pushed', exact: true, description: /branch main · pushed by Azure DevOps service$/ })
-    .click();
+  await row.getByRole('button', { name: /^main(?: · repository .+)?$/ }).click();
   await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
   await expect(page.getByText('Pushed by', { exact: true })).toBeVisible();
   await expect(page.getByText(/PR closed by Alice Morgan/)).toBeVisible();
   await expect(page.getByRole('link', { name: 'PR #12' })).toBeVisible();
 });
 
-test('a verified merge push folds in the mixed feed and keeps its own detail, filters, and unread state', async t => {
-  const { runtime, page } = await demo(t);
-  const result = 'c'.repeat(40);
-  const time = new Date().toISOString();
-  const target = `release/${'long-target-branch-'.repeat(12)}candidate`;
-  const targetRefName = `refs/heads/${target}`;
-  const pullRequestId = 23456;
-  const evidence = { pullRequestId, targetRefName, mergeCommit: result, relationship: 'result-introduced' };
-  runtime.store.insertEvents([
-    {
-      id: 'linked-pr',
-      repoId: 'demo-orders',
-      kind: 'pr',
-      title: 'PR 23456 · Fix invoices',
-      branch: 'fix/invoices',
-      time,
-      data: { ...evidence, status: 'completed', sourceRefName: 'refs/heads/fix/invoices' },
-    },
-    {
-      id: 'linked-push',
-      repoId: 'demo-orders',
-      kind: 'push',
-      branch: target,
-      time,
-      data: { pushId: 23100, refUpdates: [{ name: targetRefName, oldObjectId: 'b'.repeat(40), newObjectId: result }] },
-    },
-  ]);
-  runtime.store.enrichEvent('linked-push', { mergeEvidence: { prs: [evidence] } });
-  await page.goto(runtime.url + '/#activity');
-  const merge = page.locator('li[data-event-id="linked-pr"]');
-  const push = page.locator('li[data-event-id="linked-push"]');
-  await expect(push).toHaveCount(0);
-  await expect(merge.getByText('2 new')).toBeVisible();
-  await merge.getByRole('button', { name: 'Linked push · unread', exact: true }).click();
-  const openPush = merge.getByRole('button', { name: `View push to ${target}` });
-  for (const width of [1280, 390, 1280]) {
-    await page.setViewportSize({ width, height: 900 });
-    assert.ok(
-      await openPush.evaluate(element => {
-        const column = element.closest('.subject')?.getBoundingClientRect();
-        const button = element.getBoundingClientRect();
-        return (
-          column &&
-          button.right <= column.right &&
-          button.bottom <= column.bottom &&
-          element.scrollHeight <= element.clientHeight &&
-          document.documentElement.scrollWidth <= innerWidth
-        );
-      }),
-      `The linked push fits the ${width}px viewport`,
-    );
-  }
-  await openPush.click();
-  await expect(page.getByRole('heading', { name: `Merge of PR 23456 pushed to ${target}` })).toBeVisible();
-  await page.getByRole('link', { name: 'Back to Activity' }).click();
-  await expect(openPush).toBeFocused();
-
-  const search = page.getByRole('searchbox', { name: 'Search activity' });
-  await search.fill(result);
-  await expect(push).toBeVisible();
-  await search.clear();
-  await expect(push).toHaveCount(0);
-  await page.getByRole('button', { name: /^Activity type:/ }).click();
-  await page.getByRole('option', { name: 'Push', exact: true }).click();
-  await expect(push).toBeVisible();
-  await expect(merge).toHaveCount(0);
-  await page.getByRole('button', { name: /^Activity type:/ }).click();
-  await page.getByRole('option', { name: 'All types', exact: true }).click();
-  await expect(push).toHaveCount(0);
-
-  await merge.getByRole('button', { name: /Seen: .* and linked push/ }).click();
-  await expect.poll(() => [isSeen(runtime.store, 'linked-pr'), isSeen(runtime.store, 'linked-push')]).toEqual([true, true]);
-  runtime.store.acknowledge(['linked-pr'], false);
-  await page.reload();
-  await expect(merge.getByRole('button', { name: 'Seen: PR 23456 · Fix invoices', exact: true })).toHaveAttribute(
-    'data-event-ids',
-    '["linked-pr"]',
-  );
-  // A seen PR and an independently unread push must show both rows in the mixed feed.
-  runtime.store.acknowledge(['linked-pr']);
-  runtime.store.acknowledge(['linked-push'], false);
-  await page.reload();
-  await expect(push).toBeVisible();
-  await expect(merge).toBeVisible();
-  await page.getByRole('button', { name: 'Unread only', exact: true }).click();
-  await expect(push).toBeVisible();
-  await expect(merge).toHaveCount(0);
-});
-
-test('a successful tag build folds only for the exact tag revision in the mixed feed', async t => {
+test('a failed tag build links to its tag only for the exact tag revision', async t => {
   const { runtime, page } = await demo(t);
   const repoId = 'demo-orders';
   const ref = 'refs/tags/test-release';
   const tagObject = 'a'.repeat(40);
   const commit = 'b'.repeat(40);
-  const buildUrl = 'https://dev.azure.com/example/project/_build/results?buildId=24000';
   runtime.store.insertEvents([
     {
       id: 'release-tag',
@@ -302,48 +223,32 @@ test('a successful tag build folds only for the exact tag revision in the mixed 
       title: 'Release test CI',
       branch: ref,
       time: new Date().toISOString(),
-      url: buildUrl,
-      data: { buildId: 24000, sourceBranch: ref, sourceVersion: commit, status: 'completed', result: 'succeeded', reason: 'individualCI' },
+      data: {
+        buildId: 24000,
+        sourceBranch: ref,
+        sourceVersion: commit,
+        buildStartedAt: new Date(Date.now() - 30_000).toISOString(),
+        status: 'completed',
+        result: 'failed',
+        reason: 'individualCI',
+      },
     },
   ]);
-  runtime.store.acknowledge(['release-tag', 'release-build']);
+  // The annotated tag object peels to the tested commit only through the ref cache entry for that exact object.
   const cacheTag = (objectId: string) =>
     runtime.store.commitPage({ repoId, entities: [{ type: 'ref', id: ref, data: { objectId, peeledObjectId: commit, active: true } }] });
-  const tag = page.locator('li[data-event-id="release-tag"]');
   const build = page.locator('li[data-event-id="release-build"]');
   cacheTag('c'.repeat(40));
   await page.goto(runtime.url + '/#activity');
   await expect(build).toBeVisible();
+  await expect(build.locator('.ci-host')).toHaveCount(0);
 
   cacheTag(tagObject);
   await page.reload();
-  await expect(tag.locator('.row-line3 .token').filter({ hasText: 'CI succeeded' })).toBeVisible();
-  await expect(build).toHaveCount(0);
-  await tag.locator('.row-line3 .token').filter({ hasText: 'CI succeeded' }).click();
-  await expect(tag.getByRole('link', { name: 'Build in Azure ↗' })).toHaveAttribute('href', buildUrl);
-  const detail = tag.getByRole('button', { name: 'Release test CI' });
-  await detail.click();
-  await expect(page.getByRole('heading', { name: 'Release test CI', exact: true })).toBeVisible();
-  await page.getByRole('link', { name: 'Back to Activity' }).click();
-  await expect(detail).toBeFocused();
-
-  const search = page.getByRole('searchbox', { name: 'Search activity' });
-  await search.fill('Release test CI');
-  await expect(build).toBeVisible();
-  await search.clear();
-  await expect(build).toHaveCount(0);
-  await page.getByRole('button', { name: /^Activity type:/ }).click();
-  await page.getByRole('option', { name: 'CI runs', exact: true }).click();
-  await expect(build).toBeVisible();
-  await expect(tag).toHaveCount(0);
-  await page.getByRole('button', { name: /^Activity type:/ }).click();
-  await page.getByRole('option', { name: 'All types', exact: true }).click();
-  await expect(build).toHaveCount(0);
-
-  runtime.store.acknowledge(['release-build'], false);
-  await page.reload();
-  await expect(build).toBeVisible();
-  await expect(tag.locator('.row-line3 .token').filter({ hasText: 'CI succeeded' })).toHaveCount(0);
+  await expect(build.locator('.ci-host')).toHaveText('View tested change');
+  await expect(page.locator('li[data-event-id="release-tag"]')).toBeVisible();
+  await build.locator('.ci-host').click();
+  await expect(page).toHaveURL(/#event\/release-tag$/);
 });
 
 test('a pending refresh leaves Activity details available', async t => {
@@ -366,7 +271,7 @@ test('a pending refresh leaves Activity details available', async t => {
 });
 
 test('a merged PR names a failing pipeline next to a passing one on its trouble line, and a passed retry reads as passed again', async t => {
-  const { page, runtime } = await setup(t, true, { highlights: true });
+  const { page, runtime } = await setup(t, true);
   const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
   const base = { repoId: 'demo-billing', branch: 'main', actor: 'Demo developer', observedAt: at(0) };
   const landed = 'c'.repeat(40);

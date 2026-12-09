@@ -27,7 +27,7 @@
 | [server/checkout-update.ts](../server/checkout-update.ts) and [server/checkout-branches.ts](../server/checkout-branches.ts) | Check, Pull, and PR branch follow-up workflows |
 | [src/activity-tree.ts](../src/activity-tree.ts) and [src/ui/activity-tree.ts](../src/ui/activity-tree.ts) | The branch tree in Activity: lanes, fork and merge links from the rendered rows, and the SVG cell of each row. [server/activity-query.ts](../server/activity-query.ts) attaches the stored pull request to CI runs on a pull request ref |
 | [src/web.ts](../src/web.ts) | Browser composition: builds the shared services, the route controllers and the one action table, renders, routes and starts the page |
-| [src/ui/activity-controller.ts](../src/ui/activity-controller.ts), [detail-controller.ts](../src/ui/detail-controller.ts), [git-graph.ts](../src/ui/git-graph.ts), [repositories-controller.ts](../src/ui/repositories-controller.ts) and [settings-controller.ts](../src/ui/settings-controller.ts) | One controller per page: its state outside `ui` and the actions its controls name. [saved-filter-actions.ts](../src/ui/saved-filter-actions.ts) and [header-actions.ts](../src/ui/header-actions.ts) hold the actions of features shared across pages. [shell.ts](../src/ui/shell.ts) is the context they share |
+| [src/ui/activity-controller.ts](../src/ui/activity-controller.ts), [detail-controller.ts](../src/ui/detail-controller.ts), [git-graph-controller.ts](../src/ui/git-graph-controller.ts), [repositories-controller.ts](../src/ui/repositories-controller.ts) and [settings-controller.ts](../src/ui/settings-controller.ts) | One controller per page: its state outside `ui` and the actions its controls name. [saved-filter-actions.ts](../src/ui/saved-filter-actions.ts) and [header-actions.ts](../src/ui/header-actions.ts) hold the actions of features shared across pages. [shell.ts](../src/ui/shell.ts) is the context they share |
 | [src/ui/actions.ts](../src/ui/actions.ts), [menus.ts](../src/ui/menus.ts), [dialog.ts](../src/ui/dialog.ts) and [groups.ts](../src/ui/groups.ts) | The action list and its one dispatcher, the menu manager, the dialog helper, and disclosure open state |
 | [src/ui/](../src/ui/) (other modules) | View rendering, refresh coordination, navigation, checkout reads, and exact seen actions |
 | [web/app.css](../web/app.css), [web/styles/](../web/styles/) and [web/theme.ts](../web/theme.ts) | Stylesheets (see [Stylesheets](#stylesheets)) and the System, Light, and Dark controls |
@@ -167,7 +167,7 @@ npm test
 npm run test:ui
 ```
 
-While editing, `npm run test:fast` runs the unit suite in a few seconds. It leaves out the slowest tests, which take most of the time of `npm test`: the real-Git checkout suites (`test/checkout-advice`, `checkout-branches` and `checkout-git`) and the multi-second lock race, second-start and upgrade-compaction tests named in the script. Shorter Git, lock and migration tests still run in it. Run `npm test` before pushing. A test added to `test/` runs in both unless its file or name is listed in the `test:fast` script.
+While editing, `npm run test:fast` runs the unit suite in a few seconds. It leaves out the slowest tests, which take most of the time of `npm test`: the real-Git checkout suites (`test/checkout-advice`, `checkout-branches` and `checkout-git`) and the multi-second lock, second-start and database-upgrade tests marked with the `slow` option from `test/fixtures/slow.ts`. Shorter Git, lock and migration tests still run in it. Run `npm test` before pushing. A test added to `test/` runs in both unless its file is listed in the `test:fast` script or it passes `slow`.
 
 CI runs the first three on Linux and Windows. Linux runs the full browser suite, and Windows runs the rendered DOM suite (`npm run test:dom`). Browser tests use Chromium. Run `npx playwright install chromium` if needed, or set `CHROME` to a local executable. Tests use isolated databases and temporary Git repositories. They verify workflows and failure cases without proving live Azure permissions. See [coverage and limits](COVERAGE.md) for the distinction.
 
@@ -179,7 +179,7 @@ Before changing wording or a default, agree one representative row with the owne
 
 ## Check local load
 
-Run `node scripts/measure-activity.ts` for synthetic local HTTP and SQLite timings. Each scenario runs in Highlights mode, which the app uses, and in the full-feed mode; `afterSeen` reads the first page right after one event's seen state changes. Add `--large` to include 75,000 events with both pushes and grouped builds. The script includes serialization and JSON parsing. It does not measure Azure or browser rendering.
+Run `node scripts/measure-activity.ts` for synthetic local HTTP and SQLite timings. `afterSeen` reads the first page right after one event's seen state changes. Add `--large` to include 75,000 events with both pushes and grouped builds. The script includes serialization and JSON parsing. It does not measure Azure or browser rendering.
 
 ## Check the Azure budget
 

@@ -124,11 +124,17 @@ export function createActiveLookups({
     stillWatched: () => boolean,
   ) {
     const pullRequest = provider.pullRequest;
-    if (!pullRequest) return { items: [], unreadable: undefined, unreadableLookups: undefined };
-    const missing = store
-      .listEntities(repo.id, 'pr')
-      .filter(entry => entry.data.status === 'active' && !activeIds.includes(entry.id))
-      .map(entry => entry.id);
+    if (!pullRequest) return { items: [], gone: [], unreadable: undefined, unreadableLookups: undefined };
+    const cached = new Map(
+      store
+        .listEntities(repo.id, 'pr')
+        .filter(entry => entry.data.status === 'active' && !activeIds.includes(entry.id))
+        .map(entry => [entry.id, entry.data]),
+    );
+    const missing = [...cached.keys()];
+    // A deleted or moved PR leaves the active set. Its fingerprint stays, so no event is made for it and a later sighting
+    // still compares against its last state.
+    const gone: Entity[] = [];
     const lookups = rememberedLookups(remembered, id => missing.includes(id));
     const order = turnOrder(prTurns, repo.id);
     const items: AzureStreamRecord[] = [];
@@ -142,10 +148,13 @@ export function createActiveLookups({
         items.push(await pullRequest(repo, id));
         lookups.delete(id);
       } catch (error) {
-        // Only "this PR cannot be read" (unreadable, deleted, or now in another repository) is left for a later turn.
+        // Only "this PR cannot be read" is handled here: an unreadable PR is left for a later turn, and a deleted or moved
+        // one leaves the active set.
         if (!isRecord(error) || !['UNREADABLE_RECORD', 'NOT_FOUND', 'WRONG_REPOSITORY'].includes(String(error.code))) throw error;
         if (error.code !== 'UNREADABLE_RECORD') {
           lookups.delete(id);
+          const data = cached.get(id);
+          if (data) gone.push({ type: 'pr', id, data: { ...data, status: 'gone' } });
           continue;
         }
         // A PR Azure returned in a shape this code cannot read is skipped and counted like an unreadable page record.
@@ -160,7 +169,7 @@ export function createActiveLookups({
     }
     anonymous.count = Math.max(0, anonymous.count - listed);
     const unreadable = addUnreadable(lookupsUnreadable(lookups), anonymous.fields.length ? anonymous : undefined);
-    return { items, unreadable, unreadableLookups: [...lookups].map(([id, field]) => ({ id, field })) };
+    return { items, gone, unreadable, unreadableLookups: [...lookups].map(([id, field]) => ({ id, field })) };
   }
 
   return {
