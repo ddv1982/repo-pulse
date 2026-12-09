@@ -422,7 +422,8 @@ function projectCi(
 
 /**
  * When each commit of a source branch was first queued for CI, by Azure's clock. A branch run queued before the PR
- * head's first run tested a commit the head replaced, whether or not a PR snapshot ever recorded it.
+ * head's first run tested a commit the head replaced, whether or not a PR snapshot ever recorded it. Only CI triggers
+ * count: a manual or scheduled run can retest the head after a newer push.
  */
 function firstQueuedCommits(builds: Entry[]) {
   const firstQueued = new Map<string, number>();
@@ -430,7 +431,8 @@ function firstQueuedCommits(builds: Entry[]) {
     const queued = Date.parse(event.data?.buildStartedAt ?? '');
     const ref = event.data?.sourceBranch;
     const tested = sha(event.data?.sourceVersion);
-    if (!Number.isFinite(queued) || !ref?.startsWith('refs/heads/') || !tested) continue;
+    const ci = ['individualCI', 'batchedCI'].includes(event.data?.reason ?? '');
+    if (!ci || !Number.isFinite(queued) || !ref?.startsWith('refs/heads/') || !tested) continue;
     const key = landingKey(event.repoId, ref, tested);
     firstQueued.set(key, Math.min(queued, firstQueued.get(key) ?? queued));
   }

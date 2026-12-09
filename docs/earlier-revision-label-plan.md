@@ -55,7 +55,7 @@ Decided on 2026-12-09: the owner asked for a full send without choosing, so the 
 - [x] Guard test: with no run yet for the head commit, an earlier unrecorded run stays `revisionUnverified` (not stale)
 - [x] Guard test: a run queued at the same time as the head's first run, or without `buildStartedAt`, stays not stale
 - [x] Guard test: a PR validation run without a SHA, or on an unrecorded preview, keeps today's behaviour (not stale)
-- [x] Implement: in `projectCi`, record the earliest `buildStartedAt` per (repository, source branch, commit) for branch runs; `validationLink` uses it for branch runs only
+- [x] Implement: in `projectCi`, record the earliest `buildStartedAt` per (repository, source branch, commit) for branch runs (CI triggers only, after review: a manual or scheduled run can retest the head after a newer push); `validationLink` uses it for branch runs only
 - [x] Existing tests unchanged and passing, including `CI heads by revision and start evidence` (validation runs)
 - [x] `npm run check:types`, `npm run lint`, `npm test`, `npm run test:ui` pass
 - [x] Local check on a copy of the live database (never committed): the PR's CI history labels every run except the head build "on earlier revision"; count runs whose label changed across all repositories and spot-check a sample
