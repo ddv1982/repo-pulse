@@ -254,6 +254,11 @@ function requestRefresh(state: StreamState, at: number, manual: boolean): Stream
 
 /**
  * Every tick does one bounded page, so busy streams cannot monopolize catch-up.
+ *
+ * Scheduler invariants, checked over seeded random runs by test/sync-invariants.test.ts: at most one read in flight per
+ * repository within a watch; turns in flight never exceed `concurrency`; no exception or rejection escapes a timer;
+ * work-conserving (a due stream of an idle repository starts within MAX_IDLE_POLL_MS plus pollMs while a turn is free);
+ * owed reads drain within a bound once operations stop; no read starts after stop() resolves.
  */
 export function createSync({
   store,
@@ -284,7 +289,6 @@ export function createSync({
   const { normalize, reconcileRefs } = normalizer;
   const maxConcurrent = Math.max(1, Math.floor(concurrency));
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let active: Promise<boolean | undefined> | null | undefined;
   const activeTurns = new Set<Promise<boolean | undefined>>();
   const inFlight = new Map<string, { repoId: string; stream: StreamName }>();
   // `stopped` is whether stop() asked the scheduler to end; `resetting` only pauses it, so a stop during a reset still wins.
@@ -622,15 +626,11 @@ export function createSync({
   }
   /** One turn now, or the one already running; tests drive the scheduler through this. */
   function tick() {
-    return active ?? launchTurn();
+    return activeTurns.values().next().value ?? launchTurn();
   }
   function launchTurn() {
-    const turn = runPage().finally(() => {
-      activeTurns.delete(turn);
-      if (active === turn) active = activeTurns.values().next().value ?? null;
-    });
+    const turn = runPage().finally(() => activeTurns.delete(turn));
     activeTurns.add(turn);
-    active ??= turn;
     return turn;
   }
   function pump() {
@@ -711,7 +711,7 @@ export function createSync({
       clearTimeout(timer);
       timer = undefined;
       timerDueAt = Infinity;
-      return activeTurns.size ? Promise.allSettled(activeTurns).then(() => undefined) : active;
+      return activeTurns.size ? Promise.allSettled(activeTurns).then(() => undefined) : undefined;
     },
     tick,
     wake,
@@ -743,7 +743,6 @@ export function createSync({
       timerDueAt = Infinity;
       // A page in flight sees `resetting` and drops its result instead of writing it after `clear`.
       if (activeTurns.size) await Promise.allSettled(activeTurns);
-      else await active?.catch(() => {});
       try {
         clear();
         delete backgroundProblems.rewrite;
@@ -822,7 +821,7 @@ export function createSync({
       }
       for (const entry of inFlight.values()) inProgress.push({ ...entry });
       return {
-        running: Boolean(active || activeTurns.size),
+        running: activeTurns.size > 0,
         stopped,
         ...counters,
         streams: store.getStreams().length,
