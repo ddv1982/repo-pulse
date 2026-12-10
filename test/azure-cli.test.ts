@@ -237,3 +237,137 @@ test('Windows runs the interpreter each official az launcher calls, never throug
   });
   assert.deepEqual(await resolveAzCommand({ platform: 'linux', env: {}, exists: on() }), { file: 'az', prefix: [], env: {} });
 });
+
+/** A queue with the production limits, a manual clock and timer, and reads that finish when released or at once. */
+function lanes({ limitPerMinute = 60, concurrency = 4, reserve = 12, hold = false } = {}) {
+  let time = 0;
+  let scheduled: (() => void) | undefined;
+  const started: string[] = [];
+  const release: (() => void)[] = [];
+  const cli = createAzureCli({
+    limitPerMinute,
+    concurrency,
+    reserve,
+    now: () => time,
+    setTimer: fn => {
+      scheduled = fn;
+      return stub<NodeJS.Timeout>({});
+    },
+    clearTimer: () => {},
+    executor: command => {
+      started.push(String(command[3]));
+      return hold ? new Promise(resolve => release.push(() => resolve('{}'))) : Promise.resolve('{}');
+    },
+  });
+  return {
+    cli,
+    started,
+    release,
+    at: async (ms: number) => {
+      time = ms;
+      scheduled?.();
+      await flush();
+    },
+  };
+}
+
+test('background reads leave the reserve of the rolling minute to foreground reads', async () => {
+  const { cli, started } = lanes();
+  const background = Array.from({ length: 100 }, (_, i) => cli.background.run(read(`b${i}`)));
+  await flush();
+  assert.equal(started.length, 48, 'background stops at the limit less the reserve');
+  const foreground = Array.from({ length: 12 }, (_, i) => cli.run(read(`f${i}`)));
+  await flush();
+  assert.deepEqual(
+    started.slice(48),
+    Array.from({ length: 12 }, (_, i) => `f${i}`),
+    'every reserved start goes to foreground',
+  );
+  await Promise.all(foreground);
+  cli.close();
+  await Promise.allSettled(background);
+});
+
+test('foreground reads beyond the reserve go before waiting background reads when the minute rolls', async () => {
+  const { cli, started, at } = lanes();
+  const background = Array.from({ length: 100 }, (_, i) => cli.background.run(read(`b${i}`)));
+  await flush();
+  const foreground = Array.from({ length: 15 }, (_, i) => cli.run(read(`f${i}`)));
+  await flush();
+  assert.equal(started.filter(name => name.startsWith('f')).length, 12);
+  await at(60_000);
+  assert.deepEqual(started.slice(60, 63), ['f12', 'f13', 'f14']);
+  await Promise.all(foreground);
+  cli.close();
+  await Promise.allSettled(background);
+});
+
+test('background reads keep one slot free and recover on their own after the rolling minute', async () => {
+  const held = lanes({ hold: true });
+  const slow = Array.from({ length: 5 }, (_, i) => held.cli.background.run(read(`b${i}`)));
+  await flush();
+  assert.equal(held.started.length, 3, 'one of the four slots stays free');
+  const user = held.cli.run(read('user'));
+  await flush();
+  assert.equal(held.started.at(-1), 'user');
+  while (held.release.length) {
+    for (const done of held.release.splice(0)) done();
+    await flush();
+  }
+  await Promise.all([user, ...slow]);
+  held.cli.close();
+
+  const quick = lanes({ limitPerMinute: 4, concurrency: 2, reserve: 1 });
+  const all = Array.from({ length: 5 }, (_, i) => quick.cli.background.run(read(`b${i}`)));
+  await flush();
+  assert.equal(quick.started.length, 3);
+  await quick.at(60_000);
+  assert.equal(quick.started.length, 5, 'the waiting background reads start once the minute rolls');
+  await Promise.all(all);
+  quick.cli.close();
+});
+
+test('a foreground request for a waiting background read starts it at once for both callers', async () => {
+  const { cli, started } = lanes({ limitPerMinute: 2, concurrency: 2, reserve: 1 });
+  const first = cli.background.run(read('x'));
+  const waiting = cli.background.run(read('y'));
+  await flush();
+  assert.deepEqual(started, ['x']);
+  const user = cli.run(read('y'));
+  assert.equal(user, waiting);
+  await flush();
+  assert.deepEqual(started, ['x', 'y']);
+  await Promise.all([first, waiting, user]);
+  cli.close();
+});
+
+test('Retry-After holds both lanes, close rejects waiting background reads, and one slot still runs background work', async () => {
+  let time = 0;
+  let throttle = true;
+  const started: string[] = [];
+  const cli = createAzureCli({
+    limitPerMinute: 60,
+    concurrency: 1,
+    reserve: 12,
+    now: () => time,
+    setTimer: () => stub<NodeJS.Timeout>({}),
+    clearTimer: () => {},
+    executor: async (command, options) => {
+      started.push(String(command[3]));
+      if (throttle) {
+        throttle = false;
+        options.retryAfter?.(30_000);
+      }
+      return '{}';
+    },
+  });
+  await cli.background.run(read('a'));
+  assert.deepEqual(started, ['a'], 'concurrency 1 runs background work');
+  const user = cli.run(read('user'));
+  const later = cli.background.run(read('b'));
+  await flush();
+  assert.deepEqual(started, ['a'], 'neither lane starts during Retry-After');
+  cli.close();
+  await assert.rejects(user, { code: 'CLOSED' });
+  await assert.rejects(later, { code: 'CLOSED' });
+});

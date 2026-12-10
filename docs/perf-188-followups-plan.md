@@ -49,13 +49,16 @@ scope.
 
 ## Phase 3: keep sync from starving user reads
 
-- [ ] 3.1 Size the reserve from foreground bursts: count queue starts (`diagnostics().totalStarts`, which covers both
+- [x] 3.1 Size the reserve from foreground bursts: count queue starts (`diagnostics().totalStarts`, which covers both
   `run` and `read`) per user action through the routes (tag contents, PR review, connection check, checkout pulls).
   Record the largest burst. Expected around 12-15 of 60.
-- [ ] 3.2 Failing test in `test/azure-cli.test.ts` (fake `now`/`setTimer`, `limitPerMinute: 60`, `concurrency: 4`):
+  Result (counted from the client code, not run): tag contents about 6 starts (`tagCommit` 2 for an annotated tag,
+  `tagFiles` 1, the branch comparison 3), up to about 19 for a tag chain 8 deep; connection check up to 5; PR review 2;
+  checkout pulls 0 (a store query). Reserve set to 12, leaving sync 48 starts a minute.
+- [x] 3.2 Failing test in `test/azure-cli.test.ts` (fake `now`/`setTimer`, `limitPerMinute: 60`, `concurrency: 4`):
   sustained queued background demand, then a foreground read injected without awaiting the backlog must start at once
   (fake time 0) while budget remains. Add a case where foreground demand exceeds the reserve.
-- [ ] 3.3 Background lane in `server/azure-cli.ts`: `reserve` option (default 0, validated `0 <= reserve < limit`);
+- [x] 3.3 Background lane in `server/azure-cli.ts`: `reserve` option (default 0, validated `0 <= reserve < limit`);
   background starts only while `starts < limit - reserve`, background running `< max(1, concurrency - 1)` and total
   running `< concurrency`; foreground first; a foreground request that coalesces with a pending background job of the
   same key promotes it; the rate timer also arms when only background work waits at the reduced threshold;
@@ -63,7 +66,7 @@ scope.
   work recovers after the rolling minute, Retry-After holds both lanes, a foreground request with the key of a
   background job blocked at the reserve starts it at once and resolves both callers, `close()` rejects queued
   background jobs, and concurrency 1 still runs background work.
-- [ ] 3.4 Lane-bound clients at the composition root: `cli.background = { run, read }` on the same queue;
+- [x] 3.4 Lane-bound clients at the composition root: `cli.background = { run, read }` on the same queue;
   `server/runtime.ts` builds a second `createAzureClient({ cli: cli.background })` for `createSync`, history import,
   rewrite check, fork-origin check and `createDefaultBranchCheck`. Routes keep the foreground client. Separate client
   caches mean a route never waits on a cached promise that sync created. Manual refreshes and backfills run inside

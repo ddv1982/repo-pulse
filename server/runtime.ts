@@ -9,7 +9,7 @@ import { createSync } from './sync.ts';
 import { createNormalizer } from './normalize.ts';
 import { createAzureCli, defaultExecutor } from './azure-cli.ts';
 import { azureProfileStamp, createRestReader, useSystemNetworkSettings } from './azure-rest.ts';
-import { createAzureClient, type AzureProvider } from './azure-client.ts';
+import { createAzureClient, type AzureClientCli, type AzureProvider } from './azure-client.ts';
 import { discoverRepositories } from './repositories.ts';
 import { seedDemo, demoProvider, demoSync, NOT_IN_DEMO } from './demo.ts';
 import { notFound, notInDemo } from './errors.ts';
@@ -154,15 +154,19 @@ async function startLocked(
         reader: createRestReader({ cliExecutor: defaultExecutor, profileStamp: azureProfileStamp() }),
         limitPerMinute: 60,
         concurrency: 4,
+        // Kept for reads a person waits for: a tag's contents, the largest common burst, makes about six starts.
+        reserve: 12,
       });
   // The live pieces are null in demo mode; keeping them separate lets each consumer see the concrete type.
-  const azure = cli && createAzureClient({ cli });
-  const provider = azure || demoProvider;
+  const clients = cli && createAzureClients(cli);
+  // Routes read for a person who is waiting; everything below `background` runs unattended.
+  const provider = clients?.foreground || demoProvider;
+  const azure = clients?.background;
   let lastClientAt = 0;
   let historyImporter: ReturnType<typeof createHistoryImporter> | undefined;
   const rewriteCheck = azure && createRewriteCheck({ store, provider: azure });
   const forkCheck = azure && createForkOriginCheck({ store, provider: azure });
-  const loadDefaultBranch = createDefaultBranchCheck(store, azure || undefined);
+  const loadDefaultBranch = createDefaultBranchCheck(store, azure);
   // Sync and history import turn Azure records into events through the same normalizer.
   const normalizer = createNormalizer({ store });
   const liveSync =
@@ -259,6 +263,14 @@ async function secureDataDir(dataDir: string) {
  * Resolves each watched repository's default branch once per app start, one repository per background turn, so a
  * default changed in Azure reaches Highlights after the next start.
  */
+/**
+ * One Azure client for route reads and one on the queue's background lane for sync, history import and the background
+ * checks. They keep separate caches, so a route never waits on a cached promise that unattended work started.
+ */
+export function createAzureClients(cli: AzureClientCli & { background: AzureClientCli }) {
+  return { foreground: createAzureClient({ cli }), background: createAzureClient({ cli: cli.background }) };
+}
+
 export function createDefaultBranchCheck(
   store: Pick<Store, 'listRepos' | 'saveRepo'>,
   azure: (Pick<AzureProvider, 'resolveRepository'> & Partial<Pick<AzureProvider, 'repositoryInfo'>>) | undefined,
