@@ -43,7 +43,7 @@ scope.
 
 ## Phase 2: one scheduler path
 
-- [ ] 2.1 Delete the `maxConcurrent === 1` branch in `pump()`, have `tick()` go through `launchTurn()` so `activeTurns`
+- [x] 2.1 Delete the `maxConcurrent === 1` branch in `pump()`, have `tick()` go through `launchTurn()` so `activeTurns`
   tracks every turn, and make the `createSync` default 3. Tests that call `tick()` directly still cover only single
   turns, so the scheduled tests from 1.2-1.6 keep explicit concurrency 1 and 3 cases. Check: full `npm test`.
 

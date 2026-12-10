@@ -264,7 +264,7 @@ export function createSync({
   refsIntervalMs = 600000,
   pollMs = 1000,
   overlapMs = 120000,
-  concurrency = 1,
+  concurrency = 3,
   background = {},
   normalizer = createNormalizer({ store, now }),
 }: {
@@ -618,12 +618,9 @@ export function createSync({
       .filter(delay => delay > 60000);
     return { overdueStreams: delays.length, maxDelayMs: delays.length ? Math.max(...delays) : 0 };
   }
+  /** One turn now, or the one already running; tests drive the scheduler through this. */
   function tick() {
-    if (active) return active;
-    active = runPage().finally(() => {
-      active = null;
-    });
-    return active;
+    return active ?? launchTurn();
   }
   function launchTurn() {
     const turn = runPage().finally(() => {
@@ -636,16 +633,6 @@ export function createSync({
   }
   function pump() {
     if (halted()) return;
-    if (maxConcurrent === 1) {
-      tick()
-        .then(more => schedule(Boolean(more)))
-        .catch((error: unknown) => {
-          counters.errors++;
-          logUnexpected('Sync turn failed', error);
-          schedule();
-        });
-      return;
-    }
     if (activeTurns.size >= maxConcurrent) return;
     let slots: number;
     try {
