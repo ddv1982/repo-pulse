@@ -467,7 +467,8 @@ export function createActivityQuery(
   {
     repoContentRevision = () => contentRevision(),
     seenRevision = () => 0,
-  }: { repoContentRevision?: (repoId: string) => string; seenRevision?: () => number } = {},
+    slowPath = false,
+  }: { repoContentRevision?: (repoId: string) => string; seenRevision?: () => number; slowPath?: boolean } = {},
 ) {
   db.function('matches_folded', { deterministic: true, varargs: true }, (text, ...terms) => {
     if (typeof text !== 'string') return 0;
@@ -509,7 +510,7 @@ export function createActivityQuery(
     return stmt;
   };
   const maxSeqStmt = prep('SELECT COALESCE(MAX(sequence),0) AS id FROM activity_members');
-  const index = createHighlightIndex(db, prep, hydrate, { contentRevision, repoContentRevision, seenRevision });
+  const index = createHighlightIndex(db, prep, hydrate, { contentRevision, repoContentRevision, seenRevision }, slowPath);
   const stampCache = new WeakMap<ReturnType<typeof activityHighlights>, { plain?: string; folded?: string }>();
 
   function pageRevision(
@@ -587,7 +588,7 @@ export function createActivityQuery(
     const position = decodeCursor(cursor, filterKey);
     const maxSequence = position?.maxSequence ?? Number(maxSeqStmt.get()?.id);
     const { highlights, isLatest, repos } = index.readHighlights(maxSequence, selected);
-    const useFastPath = isLatest && filter.type === 'all' && !needles.length && !names.length;
+    const useFastPath = !slowPath && isLatest && filter.type === 'all' && !needles.length && !names.length;
     if (isLatest) index.ensureMaterialized(repos, maxSequence);
     const member = highlightScope(maxSequence, selected, needles, names, filter, highlights, isLatest);
     const revision = pageRevision(highlights, Boolean(needles.length || names.length), activityFilter, member.folds);

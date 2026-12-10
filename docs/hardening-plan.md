@@ -49,13 +49,13 @@ This plan stops adding Activity speed. It spends the effort on correctness at th
 
 The fast path (`queryFastPage` and the patching in `notifySeen`, `server/activity-materialized.ts`) re-implements the slow path's counts. That duplication held #190's mixed-repository CI-count bug. Forcing the slow path (`useFastPath = false`, `server/activity-query.ts:590`) passes all 738 tests, so the fallback is compatible. The existing suite catches some fast-path mutations (reverting `insCiGroups.run` at `activity-materialized.ts:190`, or patching lines in `notifySeen`), but not all: making `ciVisible` always empty (`activity-materialized.ts:331`, so the new view's CI filter options include seen runs) also passes all 738.
 
-- [ ] 3.1 `scripts/measure-activity.ts` gains a scenario with pull requests, folded and attached CI runs and branch lifetimes, and a `--slow-path` flag.
+- [x] 3.1 `scripts/measure-activity.ts` gains a scenario with pull requests, folded and attached CI runs and branch lifetimes, and a `--slow-path` flag.
   - **The flag:** an internal store option, not an HTTP parameter. It stops the fast query, the fast-table materialization, the patching in `notifySeen` and the `seenRevision` invalidation of `temp_highlight_keys` (`activity-materialized.ts:256`). The highlight cache and `temp_highlight_keys` stay populated, so the flag measures what deletion would leave.
   - **Warm:** the median, over five runs, of each run's p95 after warm-up.
   - **Cold:** the first request on a fresh store, fixture construction excluded, taken as the median of five fresh stores.
 
   Check: the script prints warm and cold first page, `afterSeen` and `loadedWindow` for both paths at 3,000 and 25,000 events, recorded in `docs/MAINTAINING.md`.
-- [ ] 3.2 Decide from 3.1, and record the decision here before coding. Delete the fast path if the slow path meets both of these:
+- [x] 3.2 Decide from 3.1, and record the decision here before coding. Delete the fast path if the slow path meets both of these:
   - at 25,000 events in the new scenario, warm first page and `afterSeen` are at most 25 ms, and `loadedWindow` at most 50 ms;
   - at 3,000 events, warm first page is at most 10 ms.
 
@@ -64,6 +64,8 @@ The fast path (`queryFastPage` and the patching in `notifySeen`, `server/activit
   - **Otherwise:** keep the fast path and add a parity test comparing both paths across views, repository selections, folds, cursors and seen or unseen toggles, with expected values so a shared mistake cannot pass.
 
   Check: `npm test` passes. For deletion, 3.1 reruns within the budget. For parity, the test fails with the `ciVisible` mutation above, which the current suite passes.
+
+  **Decision (2026-12-10):** keep the fast path and add the parity test. At 25,000 events the slow path's warm first page was 340 ms and `loadedWindow` 619 ms, over ten times the budget; at 3,000 events its warm first page was 13 ms. The lifecycle scenario is also slower on the fast path (34 ms warm at 25,000 events) than the plain pushes behind the 2 to 5 ms figure above. Full numbers are in `docs/MAINTAINING.md`.
 
 ## Phase 4: Measure the Azure budget instead of estimating it
 

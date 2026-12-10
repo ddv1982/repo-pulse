@@ -48,6 +48,8 @@ export function createHighlightIndex(
     repoContentRevision: (repoId: string) => string;
     seenRevision: () => number;
   },
+  /** Measurement only (scripts/measure-activity.ts): leaves the fast-path tables empty, as deleting the fast path would. */
+  slowPath = false,
 ) {
   db.exec(`
     CREATE TEMP TABLE IF NOT EXISTS temp_activity_groups (
@@ -179,15 +181,17 @@ export function createHighlightIndex(
       let hasFolds = false;
       for (const { fold, ci } of highlights.values()) {
         if (ci) for (const run of ci) attachedIds.push(run.id);
-        if (!fold) continue;
+        if (!fold || slowPath) continue;
         hasFolds = true;
         insFold.run(repoId, fold.runKey, fold.hostKey, fold.hostId);
       }
       if (attachedIds.length) insKeys.run(repoId, 1, JSON.stringify(attachedIds));
-      if (hasFolds) insGroupsFolded.run(repoId, seq, repoId, idsJson, repoId);
+      if (slowPath) {
+        // Only the highlight keys, which the slow path reads.
+      } else if (hasFolds) insGroupsFolded.run(repoId, seq, repoId, idsJson, repoId);
       else insGroupsPlain.run(seq, repoId, idsJson, repoId);
       // A selection with a fold anywhere reads every selected repository's CI groups, folded or not.
-      insCiGroups.run(seq, repoId, idsJson, repoId);
+      if (!slowPath) insCiGroups.run(seq, repoId, idsJson, repoId);
     }
     materialized.set(repoId, rev);
   }
@@ -253,7 +257,7 @@ export function createHighlightIndex(
 
   function ensureMaterialized(repos: string[], seq: number) {
     const seenRev = revisions.seenRevision();
-    if (materialized.size && materializedSeenRev !== seenRev) clearMaterialized();
+    if (!slowPath && materialized.size && materializedSeenRev !== seenRev) clearMaterialized();
     for (const repoId of repos) {
       const entry = repoHighlights(repoId, seq);
       if (materialized.get(repoId) !== entry.rev) materializeRepo(repoId, entry.rev, entry.highlights, seq);
@@ -293,7 +297,7 @@ export function createHighlightIndex(
     WHERE group_key=?`);
 
   function notifySeen(changedIds: string[]) {
-    if (!materialized.size || materializedSeq < 0 || !changedIds.length) return;
+    if (slowPath || !materialized.size || materializedSeq < 0 || !changedIds.length) return;
     const rows = touchedKeysStmt.all(JSON.stringify(changedIds)) as { original_key: string; host_key: string }[];
     const hosts = new Set<string>();
     const originals = new Set<string>();
