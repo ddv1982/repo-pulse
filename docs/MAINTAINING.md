@@ -181,6 +181,17 @@ Before changing wording or a default, agree one representative row with the owne
 
 Run `node scripts/measure-activity.ts` for synthetic local HTTP and SQLite timings. `afterSeen` reads the first page right after one event's seen state changes. Add `--large` to include 75,000 events with both pushes and grouped builds. The script includes serialization and JSON parsing. It does not measure Azure or browser rendering.
 
+Add `--slow-path` to measure with the fast Activity path off (the store leaves its tables empty, as deleting it would). `--lifecycle` measures both paths over feature branches with pull requests, attached and folded CI runs and branch lifetimes. Warm is the median over five runs of each run's p95; cold is the first request on a fresh store, as the median of five. On 2026-12-10 it printed, in ms:
+
+| Events | Path | First page warm | `afterSeen` warm | `loadedWindow` warm | First page cold | `afterSeen` cold | `loadedWindow` cold |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 3,000 | fast | 5.4 | 5.7 | 12.2 | 31.7 | 34.9 | 38.7 |
+| 3,000 | slow | 13.1 | 12.5 | 29.1 | 31.8 | 33.9 | 47.4 |
+| 25,000 | fast | 34.3 | 34.4 | 48.8 | 316.4 | 320.4 | 338.7 |
+| 25,000 | slow | 340.3 | 310.3 | 619.2 | 477.2 | 475.8 | 761.3 |
+
+The slow path missed the budget for deleting the fast path (25 ms warm at 25,000 events), so both stay and `test/activity-fast-path.test.ts` checks that they answer alike.
+
 ## Check the Azure budget
 
 Use `node scripts/measure-budget.ts --limit 60` to compare simulated polling under the current request budget. Add `--refs-per-repo 1106` to measure a multi-page refs listing and `--recent-pushes 2500` for an active initial window. The script runs the real scheduler and Azure client with a fake clock and a fake CLI, and reports time to the first Activity page with rows, time to initialize every stream, and simulated request-budget wait. It serializes calls, uses an assumed 1.5 seconds per call by default, and omits the rewrite check and its retries. Use the results for relative comparisons between simulated polling changes. Live queue capacity and detection latency need separate measurements.
