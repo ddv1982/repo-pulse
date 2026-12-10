@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { groupActivity } from '../src/activity.ts';
+import { activityTitle } from '../src/activity-text.ts';
 import { SafeHtml, html as safeHtml, joinHtml } from '../src/ui/format.ts';
 import { present, stub } from './fixtures/typed.ts';
 import { renderFeed, renderDetail } from '../src/ui/feed.ts';
@@ -668,4 +669,33 @@ test('setHtml in src/ui/dom.ts is the only innerHTML sink across browser source 
 test('an unexpected plain object in rendered provider data never appears as object text', () => {
   // @ts-expect-error Older or malformed provider data can violate the display type.
   assert.equal(String(safeHtml`<p>${{ unexpected: 'data' }}</p>`), '<p></p>');
+});
+
+test('a build whose stored definition name is not a non-blank string shows its title and still renders', () => {
+  for (const name of [123, {}, '', '   ']) {
+    for (const title of ['Nightly build', undefined]) {
+      const event = stub<ActivityEvent>({
+        id: 'odd-build',
+        repoId: repo.id,
+        kind: 'build',
+        time,
+        title,
+        // Stored rows from older or malformed provider data can hold any JSON value here.
+        data: { buildId: 9, definition: { name: name as string }, status: 'completed', result: 'succeeded' },
+      });
+      assert.equal(activityTitle(event), title ?? 'CI run', `name ${JSON.stringify(name)}, title ${title}`);
+      const rows = groupActivity([event]);
+      const rendered = String(renderFeed(pageState({ ...activity, items: rows, total: 1 }), feedView));
+      assert.match(rendered, new RegExp(title ?? 'CI run'));
+    }
+  }
+  const named = stub<ActivityEvent>({
+    id: 'named',
+    repoId: repo.id,
+    kind: 'build',
+    time,
+    title: 'x',
+    data: { buildId: 9, definition: { name: 'CI main' } },
+  });
+  assert.equal(activityTitle(named), 'CI main');
 });
