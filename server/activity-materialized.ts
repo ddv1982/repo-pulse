@@ -6,19 +6,22 @@ import type { SqlRow } from './store-records.ts';
 export type HighlightsMap = ReturnType<typeof activityHighlights>;
 export type Prep = (sql: string) => StatementSync;
 
-const GROUPED_REPO = `
+// Most groups have one event. Only look up a representative when several match the scope.
+export const grouped = (selection: string) => `
   SELECT group_stats.*, member.kind, member.status_id AS status, member.evidence_id AS evidence
   FROM (
     SELECT group_key AS key, MAX(time) AS time, MAX(observed) AS observed, SUM(unseen) AS unseen,
       MAX(time)>MAX(CASE WHEN host_id IS NULL THEN time END) AS ci_latest,
       SUM(CASE WHEN host_id IS NULL THEN unseen ELSE 0 END) AS primary_unseen,
       CASE WHEN MAX(host_id) IS NOT NULL THEN MAX(host_id) WHEN COUNT(*) = 1 THEN MAX(event_id) ELSE (
-        SELECT candidate.event_id FROM scoped candidate WHERE candidate.group_key = source.group_key
+        SELECT candidate.event_id FROM ${selection} candidate WHERE candidate.group_key = source.group_key
         ORDER BY CASE WHEN candidate.kind='branch-deleted' AND candidate.group_key LIKE '["branch",%' THEN 0 ELSE 1 END,
           candidate.observed DESC, candidate.time DESC, candidate.event_id DESC LIMIT 1
       ) END AS representative
-    FROM scoped source GROUP BY group_key
+    FROM ${selection} source GROUP BY group_key
   ) group_stats JOIN activity_members member ON member.event_id=group_stats.representative`;
+
+const GROUPED_REPO = grouped('scoped');
 
 const GROUPED_CI = `
   SELECT group_stats.*, member.kind, member.status_id AS status, member.evidence_id AS evidence

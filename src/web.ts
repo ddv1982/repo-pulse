@@ -51,7 +51,6 @@ const menus = createMenuManager(ui);
 const savedFilterMenus = createSavedFilterMenus(menus);
 const navigation = createNavigation({ ui, captureGroups: groups.snapshot, activityCapacity: () => refresh.capacity() });
 let lastRendered: {
-  headerMeta?: string;
   pageMeta?: string;
   activity?: PageState['activity'];
   detail?: PageState['detail'];
@@ -78,7 +77,6 @@ const refresh = createRefreshController({
     let graphChanged = ui.route === 'graph' && graph.sync();
     // Day headers name today and yesterday, so a new local day renders again even when the server state is the same.
     const day = localDay(Date.now());
-    const headerMeta = JSON.stringify([refresh.state.syncStatus.overall, refresh.state.enabledRepos, refresh.state.demo]);
     const pageMeta = JSON.stringify([
       refresh.state.allRepos,
       refresh.state.streams,
@@ -97,16 +95,10 @@ const refresh = createRefreshController({
       activity !== lastRendered.activity ||
       detail !== lastRendered.detail ||
       day !== lastRendered.day;
-    const headerChanged = headerMeta !== lastRendered.headerMeta;
-    if (pageChanged) {
-      if (refreshTarget(force) === 'full') {
-        render();
-        lastRendered = { headerMeta, pageMeta, activity, detail, day };
-        graphChanged = false;
-      }
-    } else if (headerChanged) {
-      view.renderHeader(refresh.state, ui);
-      lastRendered = { ...lastRendered, headerMeta };
+    if (pageChanged && refreshTarget(force) === 'full') {
+      render();
+      lastRendered = { pageMeta, activity, detail, day };
+      graphChanged = false;
     }
     if (graphChanged) renderPage();
     feedback.clearNetworkError();

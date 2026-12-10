@@ -78,10 +78,10 @@ scope.
 
 ## Phase 4: cleanup
 
-- [ ] 4.1 Move `grouped` into `server/activity-materialized.ts`, export it, use `grouped('scoped')` for
+- [x] 4.1 Move `grouped` into `server/activity-materialized.ts`, export it, use `grouped('scoped')` for
   `GROUPED_REPO`, and import it in `server/activity-query.ts` (the existing import direction; the reverse would be a
   circular import that fails at load). Leave `GROUPED_CI`. Check: full suite.
-- [ ] 4.2 Remove the unreachable header-only render branch in `src/web.ts` (header meta is a subset of page meta) and
+- [x] 4.2 Remove the unreachable header-only render branch in `src/web.ts` (header meta is a subset of page meta) and
   the unused `metadata` serialization in `src/ui/refresh.ts`. Check: `npm test`, `npm run check:types`.
 
 ## Not doing
