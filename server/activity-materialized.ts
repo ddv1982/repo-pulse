@@ -181,12 +181,10 @@ export function createHighlightIndex(
         insFold.run(repoId, fold.runKey, fold.hostKey, fold.hostId);
       }
       if (attachedIds.length) insKeys.run(repoId, 1, JSON.stringify(attachedIds));
-      if (hasFolds) {
-        insGroupsFolded.run(repoId, seq, repoId, idsJson, repoId);
-        insCiGroups.run(seq, repoId, idsJson, repoId);
-      } else {
-        insGroupsPlain.run(seq, repoId, idsJson, repoId);
-      }
+      if (hasFolds) insGroupsFolded.run(repoId, seq, repoId, idsJson, repoId);
+      else insGroupsPlain.run(seq, repoId, idsJson, repoId);
+      // A selection with a fold anywhere reads every selected repository's CI groups, folded or not.
+      insCiGroups.run(seq, repoId, idsJson, repoId);
     }
     materialized.set(repoId, rev);
   }

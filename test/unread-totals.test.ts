@@ -86,3 +86,55 @@ test('a cursor over several repositories stays valid after a later event', () =>
   );
   store.close();
 });
+
+test('CI totals over several repositories count runs both with and without a host row', () => {
+  const store = createStore();
+  const main = 'refs/heads/main';
+  for (const id of ['a', 'b', 'c']) store.saveRepo(stub<Repository>({ id, name: id, azureId: id, defaultBranch: main }));
+  const at = (minute: number) => new Date(base + minute * 60000).toISOString();
+  const event = (id: string, repoId: string, minute: number, kind: ActivityEvent['kind'], data: ActivityEvent['data']) =>
+    ({ id, repoId, kind, title: id, summary: '', time: at(minute), observedAt: at(minute), data }) as ActivityEvent;
+  const failedRun = (id: string, repoId: string, minute: number, commit: string) =>
+    event(id, repoId, minute, 'build', {
+      buildId: Number(id),
+      definition: { id: 1 },
+      result: 'failed',
+      status: 'completed',
+      sourceBranch: main,
+      reason: 'individualCI',
+      sourceVersion: commit,
+      buildStartedAt: at(minute),
+    });
+  store.insertEvents([
+    // Repository a: the run tested the merge, so it is listed under the merge row.
+    event('merge', 'a', 1, 'pr', {
+      pullRequestId: 1,
+      status: 'completed',
+      sourceRefName: 'refs/heads/f',
+      targetRefName: main,
+      mergeCommit: 'landed',
+    }),
+    failedRun('1', 'a', 2, 'landed'),
+    // Repository b: a run with no row to sit under.
+    failedRun('2', 'b', 3, 'other'),
+  ]);
+  const repoIds = ['a', 'b'];
+  const totals = (page: ReturnType<typeof store.queryActivity>) => [page.newCounts?.build ?? 0, page.newBuildCounts?.failed ?? 0];
+  const latest = () => store.queryActivity({ repoIds, limit: 1 });
+  // A later event elsewhere makes the cursor's snapshot older than the latest one.
+  const pinned = (page: ReturnType<typeof store.queryActivity>, id: string) => {
+    store.insertEvents([
+      event(id, 'c', 10, 'push', { refUpdates: [{ name: main, oldObjectId: 'a'.repeat(40), newObjectId: 'b'.repeat(40) }] }),
+    ]);
+    return store.queryActivity({ repoIds, limit: 1, cursor: page.nextCursor ?? undefined });
+  };
+  const before = latest();
+  assert.ok(before.nextCursor);
+  assert.deepEqual(totals(before), [2, 2]);
+  assert.deepEqual(totals(pinned(before, 'late-1')), [2, 2]);
+  store.acknowledge(['1']);
+  const after = latest();
+  assert.deepEqual(totals(after), [1, 1]);
+  assert.deepEqual(totals(pinned(after, 'late-2')), [1, 1]);
+  store.close();
+});
