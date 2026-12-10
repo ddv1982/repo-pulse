@@ -592,10 +592,12 @@ export function createSync({
         .filter(repo => !repo.disabled)
         .map(repo => repo.id),
     );
+    // A repository with a read in flight starts nothing until that read ends, and its end schedules the next turn.
+    const busy = new Set([...inFlight.values()].map(entry => entry.repoId));
     let earliest = Infinity;
     const current = now();
     for (const state of store.getStreams()) {
-      if (!enabled.has(state.repoId) || (!automatic && !state.manual)) continue;
+      if (!enabled.has(state.repoId) || busy.has(state.repoId) || (!automatic && !state.manual)) continue;
       const dueAt = Date.parse(String(state.nextAt || 0));
       if (Number.isFinite(dueAt) && dueAt < earliest) earliest = dueAt;
     }
@@ -657,7 +659,17 @@ export function createSync({
           schedule(false, true);
         });
     }
-    if (!slots && !activeTurns.size) schedule(false);
+    // A free slot waits for the next stream of a repository that is not reading; a running turn's end may come later.
+    if (activeTurns.size < maxConcurrent) {
+      try {
+        schedule(false);
+      } catch (error) {
+        // idleDelayMs() reads the store, and a throw here would leave the timer callback.
+        counters.errors++;
+        logUnexpected('Sync turn failed', error);
+        schedule(false, true);
+      }
+    }
   }
   // When the armed timer fires, on the clock setTimeout uses; Infinity once it fired or was cleared.
   let timerDueAt = Infinity;
@@ -665,7 +677,7 @@ export function createSync({
     if (halted()) return;
     // A failed turn must not reject unobserved (that would end the process) or stop polling. After a failure the
     // store may still be unreadable, so the retry waits pollMs instead of reading it for idleDelayMs().
-    const delay = fast ? Math.min(BUSY_POLL_MS, pollMs) : failed || activeTurns.size ? pollMs : idleDelayMs();
+    const delay = fast ? Math.min(BUSY_POLL_MS, pollMs) : failed ? pollMs : idleDelayMs();
     const dueAt = Date.now() + delay;
     // Concurrent turns each schedule as they end; a later answer never postpones a turn another one asked for sooner.
     // The turn that a reset waited for can finish after the reset has already scheduled the next one.

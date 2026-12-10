@@ -1299,3 +1299,99 @@ test('a store error while choosing concurrent turns is counted and polling conti
   assert.ok(reads > 0, 'the turn after the lock clears runs');
   assert.equal(sync.status().errors, 2);
 });
+
+test('a stream of another repository starts while one repository is still reading, without waking every poll', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const store = createStore();
+  store.saveRepo(repo);
+  store.saveRepo({ ...repo, id: 'two', name: 'Two', azureId: 'b', webUrl: 'https://dev.azure.com/org/P/_git/Two' });
+  let time = BASE;
+  let storeReads = 0;
+  let releaseFirst: (() => void) | undefined;
+  const reads: string[] = [];
+  const sync = createSync({
+    store: Object.assign(Object.create(store), {
+      getStreams() {
+        storeReads++;
+        return store.getStreams();
+      },
+    }),
+    concurrency: 3,
+    now: () => time,
+    provider: {
+      async read(target, stream) {
+        reads.push(`${target.azureId}:${stream}`);
+        if (target.azureId === repo.azureId) await new Promise<void>(resolve => (releaseFirst = resolve));
+        return { items: [], nextCursor: null };
+      },
+    },
+  });
+  sync.refresh();
+  const due = (repoId: string, at: number) => {
+    for (const state of store.getStreams())
+      if (state.repoId === repoId)
+        store.saveStream({ ...state, nextAt: new Date(state.stream === 'pushes' ? at : Date.parse('2099-01-01')).toISOString() });
+  };
+  due(repo.id, BASE);
+  due('two', Date.parse('2099-01-01'));
+  t.after(async () => {
+    releaseFirst?.();
+    await sync.stop();
+    store.close();
+  });
+  const advance = async (ms: number) => {
+    time += ms;
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  sync.start();
+  await advance(1000);
+  assert.deepEqual(reads, ['a:pushes']);
+  // While the first repository reads and nothing else is due, the scheduler stays mostly asleep.
+  storeReads = 0;
+  for (let i = 0; i < 60; i++) await advance(1000);
+  assert.ok(storeReads <= 20, `the held read does not wake the scheduler every poll (${storeReads} store reads)`);
+  // The other repository's stream becomes due; it starts without waiting for the first read to end.
+  due('two', time + 2000);
+  for (let i = 0; i < 20 && !reads.includes('b:pushes'); i++) await advance(1000);
+  assert.ok(reads.includes('b:pushes'), 'the other repository reads alongside the held one');
+});
+
+test('a store error while choosing when to wake a free slot is contained', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const store = createStore();
+  store.saveRepo(repo);
+  let failures = 0;
+  let release: (() => void) | undefined;
+  const sync = createSync({
+    store: Object.assign(Object.create(store), {
+      getStreams() {
+        if (failures > 0) {
+          failures--;
+          throw new Error('database is locked');
+        }
+        return store.getStreams();
+      },
+    }),
+    concurrency: 3,
+    now: () => BASE,
+    provider: {
+      async read() {
+        // The lock arrives once the read has started.
+        failures = 1;
+        await new Promise<void>(resolve => (release = resolve));
+        return { items: [], nextCursor: null };
+      },
+    },
+  });
+  sync.refresh();
+  t.after(async () => {
+    release?.();
+    await sync.stop();
+    store.close();
+  });
+  sync.start();
+  t.mock.timers.tick(1000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(release, 'the read started and the scheduler kept running');
+});
