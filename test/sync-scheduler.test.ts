@@ -1356,3 +1356,42 @@ test('a stream of another repository starts while one repository is still readin
   for (let i = 0; i < 20 && !reads.includes('b:pushes'); i++) await advance(1000);
   assert.ok(reads.includes('b:pushes'), 'the other repository reads alongside the held one');
 });
+
+test('a store error while choosing when to wake a free slot is contained', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const store = createStore();
+  store.saveRepo(repo);
+  let failures = 0;
+  let release: (() => void) | undefined;
+  const sync = createSync({
+    store: Object.assign(Object.create(store), {
+      getStreams() {
+        if (failures > 0) {
+          failures--;
+          throw new Error('database is locked');
+        }
+        return store.getStreams();
+      },
+    }),
+    concurrency: 3,
+    now: () => BASE,
+    provider: {
+      async read() {
+        // The lock arrives once the read has started.
+        failures = 1;
+        await new Promise<void>(resolve => (release = resolve));
+        return { items: [], nextCursor: null };
+      },
+    },
+  });
+  sync.refresh();
+  t.after(async () => {
+    release?.();
+    await sync.stop();
+    store.close();
+  });
+  sync.start();
+  t.mock.timers.tick(1000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(release, 'the read started and the scheduler kept running');
+});

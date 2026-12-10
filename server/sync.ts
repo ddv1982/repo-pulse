@@ -660,7 +660,16 @@ export function createSync({
         });
     }
     // A free slot waits for the next stream of a repository that is not reading; a running turn's end may come later.
-    if (activeTurns.size < maxConcurrent) schedule(false);
+    if (activeTurns.size < maxConcurrent) {
+      try {
+        schedule(false);
+      } catch (error) {
+        // idleDelayMs() reads the store, and a throw here would leave the timer callback.
+        counters.errors++;
+        logUnexpected('Sync turn failed', error);
+        schedule(false, true);
+      }
+    }
   }
   // When the armed timer fires, on the clock setTimeout uses; Infinity once it fired or was cleared.
   let timerDueAt = Infinity;
