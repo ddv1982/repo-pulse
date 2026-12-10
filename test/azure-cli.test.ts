@@ -367,7 +367,43 @@ test('Retry-After holds both lanes, close rejects waiting background reads, and 
   const later = cli.background.run(read('b'));
   await flush();
   assert.deepEqual(started, ['a'], 'neither lane starts during Retry-After');
+  assert.equal(cli.diagnostics().throttledCount, 1);
   cli.close();
   await assert.rejects(user, { code: 'CLOSED' });
   await assert.rejects(later, { code: 'CLOSED' });
+});
+
+test('diagnostics report each lane, and a promoted read counts once as foreground with its wait from promotion', async () => {
+  const { cli, release, at } = lanes({ hold: true });
+  const background = Array.from({ length: 5 }, (_, i) => cli.background.run(read(`b${i}`)));
+  await flush();
+  await at(1000);
+  const user = cli.run(read('user'));
+  await flush();
+  const saturated = cli.diagnostics();
+  assert.deepEqual(saturated.lanes.foreground, { startsLastMinute: 1, pending: 0, running: 1, longestWaitMs: 0, oldestPendingAgeMs: null });
+  assert.deepEqual(saturated.lanes.background, { startsLastMinute: 3, pending: 2, running: 3, longestWaitMs: 0, oldestPendingAgeMs: 1000 });
+  assert.equal(saturated.reserve, 12);
+  assert.equal(saturated.throttledCount, 0);
+  // b0 ends at 3 s, so b3 starts after waiting 3 s in the background lane.
+  await at(3000);
+  release.shift()?.();
+  await flush();
+  // A person asks for b4 at 4 s; it starts at 4.5 s when the foreground read ends.
+  await at(4000);
+  const promoted = cli.run(read('b4'));
+  await flush();
+  await at(4500);
+  release.splice(release.length - 2, 1)[0]?.();
+  await flush();
+  const after = cli.diagnostics();
+  assert.deepEqual(after.lanes.foreground, { startsLastMinute: 2, pending: 0, running: 1, longestWaitMs: 500, oldestPendingAgeMs: null });
+  assert.deepEqual(after.lanes.background, { startsLastMinute: 4, pending: 0, running: 3, longestWaitMs: 3000, oldestPendingAgeMs: null });
+  assert.equal(after.totalStarts, 6);
+  while (release.length) {
+    for (const done of release.splice(0)) done();
+    await flush();
+  }
+  await Promise.all([user, promoted, ...background]);
+  cli.close();
 });

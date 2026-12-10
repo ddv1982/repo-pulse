@@ -194,7 +194,16 @@ The slow path missed the budget for deleting the fast path (25 ms warm at 25,000
 
 ## Check the Azure budget
 
-Use `node scripts/measure-budget.ts --limit 60` to compare simulated polling under the current request budget. Add `--refs-per-repo 1106` to measure a multi-page refs listing and `--recent-pushes 2500` for an active initial window. The script runs the real scheduler and Azure client with a fake clock and a fake CLI, and reports time to the first Activity page with rows, time to initialize every stream, and simulated request-budget wait. It serializes calls, uses an assumed 1.5 seconds per call by default, and omits the rewrite check and its retries. Use the results for relative comparisons between simulated polling changes. Live queue capacity and detection latency need separate measurements.
+Use `node scripts/measure-budget.ts` to compare simulated polling under the current request budget. Add `--refs-per-repo 1106` to measure a multi-page refs listing and `--recent-pushes 2500` for an active initial window. The script runs the real scheduler, Azure client and Azure CLI queue (60 starts per minute and concurrency 4 by default, `--reserve 0,12` compares reserves) with a fake clock and fake reads, and reports time to the first Activity page with rows, time to initialize every stream, and queue wait per lane. `--burst 6` injects six foreground reads, about a tag's contents, the first time background work waits. Each call takes an assumed 1.5 seconds by default, and the rewrite check and its retries are left out. Use the results for relative comparisons between simulated polling changes. Live queue capacity and detection latency need separate measurements; Copy diagnostics reports each lane of the live queue.
+
+On 2026-12-10, `--repos 10 --minutes 20 --recent-pushes 2500 --burst 6` printed:
+
+| Reserve | Initial sync | Background wait p95/max | Foreground reads | Foreground wait p95/max |
+| --- | --- | --- | --- | --- |
+| 0 | 325 s | 0.0/31.2 s | 6 | 29.6/29.6 s |
+| 12 | 426 s | 0.0/37.6 s | 6 | 1.6/1.6 s |
+
+The reserve keeps a tag opened during initial sync responsive at the cost of about 30% longer initial sync.
 
 The [historical local-load and Azure budget measurements](https://github.com/ddv1982/repo-pulse/blob/b8fb8561854d472bcc17543326df5c4644c53cd8/docs/MAINTAINING.md#check-local-load) remain in Git history. The old Azure runs included background merge analysis, so compare current polling changes using the same simulator settings on both revisions.
 

@@ -24,6 +24,8 @@ type QueueJob = {
   key: string;
   /** Sync and other unattended work, which leaves the reserve and one slot to reads a person is waiting for. */
   background: boolean;
+  /** When the job joined its lane: when it was queued, or when a foreground request promoted it. */
+  queuedAt: number;
   resolve: (value: unknown) => void;
   reject: (reason: unknown) => void;
 };
@@ -210,12 +212,15 @@ export function createAzureCli({
   const pending: QueueJob[] = [],
     inFlight: Map<string, Promise<unknown>> = new Map(),
     running: Set<AbortController> = new Set(),
-    starts: number[] = [];
+    starts: number[] = [],
+    // The rolling minute's starts with their lane and queue wait, for diagnostics.
+    laneStarts: { at: number; background: boolean; waitMs: number }[] = [];
   let timer: NodeJS.Timeout | undefined,
     closed = false,
     totalStarts = 0,
     // Azure DevOps asks for this wait in a Retry-After header, which any response can carry.
     throttledUntil = 0,
+    throttledCount = 0,
     lastError: LastError | null = null;
   function enqueue(key: string, start: QueueJob['start'], safe: QueueJob['safe'], background: boolean): Promise<unknown> {
     const existing = inFlight.get(key);
@@ -224,16 +229,18 @@ export function createAzureCli({
       const waiting = background ? undefined : pending.find(job => job.key === key);
       if (waiting?.background) {
         waiting.background = false;
+        waiting.queuedAt = now();
         pump();
       }
       return existing;
     }
-    const promise = new Promise((resolve, reject) => pending.push({ start, safe, key, background, resolve, reject }));
+    const promise = new Promise((resolve, reject) => pending.push({ start, safe, key, background, queuedAt: now(), resolve, reject }));
     inFlight.set(key, promise);
     pump();
     return promise;
   }
   function retryAfter(ms: number) {
+    throttledCount++;
     if (ms > 0) throttledUntil = Math.max(throttledUntil, now() + Math.min(ms, MAX_RETRY_AFTER_MS));
   }
   function pump() {
@@ -248,6 +255,7 @@ export function createAzureCli({
       return;
     }
     while (starts[0] !== undefined && starts[0] <= time - 60_000) starts.shift();
+    while (laneStarts[0] && laneStarts[0].at <= time - 60_000) laneStarts.shift();
     while (pending.length && running.size < concurrency) {
       const foreground = pending.findIndex(job => !job.background);
       const index =
@@ -262,6 +270,7 @@ export function createAzureCli({
       running.add(controller);
       if (job.background) runningBackground++;
       starts.push(now());
+      laneStarts.push({ at: now(), background: job.background, waitMs: now() - job.queuedAt });
       totalStarts++;
       Promise.resolve()
         .then(() => job.start({ signal: controller.signal, timeoutMs, retryAfter, throttledUntil: () => throttledUntil }))
@@ -314,8 +323,24 @@ export function createAzureCli({
       read: (request: AzureRead) => read(request, true),
     },
     diagnostics(): import('../src/contract.ts').CliDiagnostics {
-      const recent = starts.filter(time => time > now() - 60_000);
+      const time = now();
+      const recent = starts.filter(at => at > time - 60_000);
+      while (laneStarts[0] && laneStarts[0].at <= time - 60_000) laneStarts.shift();
+      const lane = (background: boolean) => {
+        const started = laneStarts.filter(entry => entry.background === background);
+        const waiting = pending.filter(job => job.background === background);
+        return {
+          startsLastMinute: started.length,
+          pending: waiting.length,
+          running: background ? runningBackground : running.size - runningBackground,
+          longestWaitMs: Math.max(0, ...started.map(entry => entry.waitMs)),
+          oldestPendingAgeMs: waiting.length ? time - Math.min(...waiting.map(job => job.queuedAt)) : null,
+        };
+      };
       return {
+        lanes: { foreground: lane(false), background: lane(true) },
+        reserve,
+        throttledCount,
         startsLastMinute: recent.length,
         totalStarts,
         pending: pending.length,
