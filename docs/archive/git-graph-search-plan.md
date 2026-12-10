@@ -27,7 +27,7 @@ The displayed commit subject **is already searchable**. The problem is a combina
 | History has a branch scope | Traversal starts from HEAD, its upstream and the selected base. It does not search every local branch. Shallow checkouts have additional missing history. |
 | Results are easy to overlook | Search highlights rows without filtering or jumping to the first match. The reader must click **Next match** to scroll. There is no Enter/Shift+Enter match navigation. A match makes the subject bold even when only the author or ref matched; matched text is not marked. |
 
-Relevant code: [matching and controller](../src/ui/git-graph.ts), [name matching and term parsing](../src/search-terms.ts), [shared search syntax](../src/ui/activity-search.ts), [search help](../src/ui/search-field.ts), [Git traversal and paging](../server/git-history.ts), [API data](../src/contract.ts).
+Relevant code: [matching and controller](../../src/ui/git-graph.ts), [name matching and term parsing](../../src/search-terms.ts), [shared search syntax](../../src/ui/activity-search.ts), [search help](../../src/ui/search-field.ts), [Git traversal and paging](../../server/git-history.ts), [API data](../../src/contract.ts).
 
 ## Search behavior
 

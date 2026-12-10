@@ -64,7 +64,7 @@ account.
 ## Finish
 
 - [x] `npm run check:types`, `npm run lint`, `npm test`, `npm run test:ui` pass
-- [ ] Review, PR, merge
+- [x] Review, PR, merge
 
 Out of scope: showing in the UI which account sync is using, the CLI's own token cache, and accounts used by the Azure
 DevOps extension's stored PAT (`az devops login`).

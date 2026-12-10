@@ -9,7 +9,7 @@ Every phase leaves `npm run lint`, `npm run check:types`, `npm test` and `npm ru
 ## Decisions
 
 - [x] D1 Usage period conflict. Decided 2026-11-28: start now. The owner asked for implementation with full send; the redesign is an agreed exception to the no-polish rule.
-  Original question: [BACKLOG.md](../BACKLOG.md#usage-period) says the usage period (until 2026-12-07) fixes bugs and adds no new polish, and this plan is polish. The owner must confirm either "start now" or "start after 2026-12-07", and the answer is recorded here.
+  Original question: [the usage log](../usage-log.md) records that the usage period (until 2026-12-07) fixes bugs and adds no new polish, and this plan is polish. The owner must confirm either "start now" or "start after 2026-12-07", and the answer is recorded here.
 - [x] D2 Representative row (accepted 2026-11-28 as proposed), agreed before coding per the working agreement. It is PR 21935 merged with three runs, which becomes:
   - left cell: `PR merged` / `CI · 3 runs ›`;
   - line 1: `PR 21935 · DAT-12014: run only the critical tests in the ADF dbt run`;

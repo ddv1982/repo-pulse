@@ -77,7 +77,7 @@ The fast path (`queryFastPage` and the patching in `notifySeen`, `server/activit
 
 ## Phase 5: Documentation that matches the code
 
-- [ ] 5.1 Move the finished plans into `docs/archive/`: `docs/*-plan.md` other than this one, and `PLAN-full-send.md` (12 of 12 ticked).
+- [x] 5.1 Move the finished plans into `docs/archive/`: `docs/*-plan.md` other than this one, and `PLAN-full-send.md` (12 of 12 ticked).
   - **Links:** fix relative links inside the moved files (for example `../src/` in `git-graph-search-plan.md`) and links into them, including `docs/usage-log.md`'s link to `BACKLOG.md#usage-period`.
   - **Backlog:** in `docs/BACKLOG.md`, close the usage period, keeping the usage log's notes on reconstructed counts. Remove the `/api/state` item (`server/routes/state.ts:46` already strips stream internals) and the finished Architecture refactor section.
   - **Stale box:** tick the merged box in `docs/azure-account-switch-plan.md`.
@@ -86,6 +86,8 @@ The fast path (`queryFastPage` and the patching in `notifySeen`, `server/activit
   - `grep -n '^\s*- \[ \]' *.md docs/*.md` lists only this plan;
   - `grep -rnE '(council-fixes|council-followups|earlier-revision-label|git-graph-search|perf-188-followups|post-185-followups|sync-free-slot|azure-account-switch)-plan\.md|PLAN-full-send' --include=*.md --exclude=hardening-plan.md . | grep -v node_modules | grep -v archive/` prints nothing;
   - a one-off script confirms that every relative link in the moved files, `docs/BACKLOG.md` and `docs/usage-log.md` resolves to an existing file and heading.
+
+  **Done (2026-12-10):** `PLAN-full-send.md` was not in the repository, so there was nothing to move for it; `PLAN.md` is the live roadmap and stays.
 
 ## Not doing
 
