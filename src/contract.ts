@@ -124,7 +124,21 @@ export type CliLastError = { code: string | undefined; message: string | undefin
 /**
  * The Azure CLI queue's counters, read for Copy diagnostics.
  */
+/** One lane of the Azure CLI queue: foreground reads a person waits for, or background (unattended) work. */
+export type CliLaneDiagnostics = {
+  startsLastMinute: number;
+  pending: number;
+  running: number;
+  /** The longest time a job that started in the last minute waited in this lane. */
+  longestWaitMs: number;
+  oldestPendingAgeMs: number | null;
+};
 export type CliDiagnostics = {
+  lanes: { foreground: CliLaneDiagnostics; background: CliLaneDiagnostics };
+  /** Starts of each rolling minute that background work leaves to foreground reads. */
+  reserve: number;
+  /** How many responses asked for a Retry-After wait. */
+  throttledCount: number;
   startsLastMinute: number;
   totalStarts: number;
   pending: number;
