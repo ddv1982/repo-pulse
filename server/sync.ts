@@ -645,7 +645,7 @@ export function createSync({
       // This runs in a timer callback, where a throw would end the process; a store error is a failed turn.
       counters.errors++;
       logUnexpected('Sync turn failed', error);
-      schedule();
+      schedule(false, true);
       return;
     }
     for (let i = 0; i < slots; i++) {
@@ -654,17 +654,18 @@ export function createSync({
         .catch((error: unknown) => {
           counters.errors++;
           logUnexpected('Sync turn failed', error);
-          schedule();
+          schedule(false, true);
         });
     }
     if (!slots && !activeTurns.size) schedule(false);
   }
   // When the armed timer fires, on the clock setTimeout uses; Infinity once it fired or was cleared.
   let timerDueAt = Infinity;
-  function schedule(fast = false) {
+  function schedule(fast = false, failed = false) {
     if (halted()) return;
-    // A failed turn must not reject unobserved (that would end the process) or stop polling.
-    const delay = fast ? Math.min(BUSY_POLL_MS, pollMs) : activeTurns.size ? pollMs : idleDelayMs();
+    // A failed turn must not reject unobserved (that would end the process) or stop polling. After a failure the
+    // store may still be unreadable, so the retry waits pollMs instead of reading it for idleDelayMs().
+    const delay = fast ? Math.min(BUSY_POLL_MS, pollMs) : failed || activeTurns.size ? pollMs : idleDelayMs();
     const dueAt = Date.now() + delay;
     // Concurrent turns each schedule as they end; a later answer never postpones a turn another one asked for sooner.
     // The turn that a reset waited for can finish after the reset has already scheduled the next one.

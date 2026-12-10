@@ -1263,20 +1263,19 @@ test('a store error while choosing concurrent turns is counted and polling conti
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const store = createStore();
   store.saveRepo(repo);
-  let failNext = false;
+  let failures = 0;
   let reads = 0;
   const sync = createSync({
     store: Object.assign(Object.create(store), {
       getStreams() {
-        if (failNext) {
-          failNext = false;
+        if (failures > 0) {
+          failures--;
           throw new Error('database is locked');
         }
         return store.getStreams();
       },
     }),
     concurrency: 3,
-    pollMs: 5,
     now: () => BASE,
     provider: {
       async read() {
@@ -1291,12 +1290,12 @@ test('a store error while choosing concurrent turns is counted and polling conti
     store.close();
   });
   sync.start();
-  failNext = true;
-  t.mock.timers.tick(5);
-  assert.equal(sync.status().errors, 1);
+  // The lock lasts through the first turn and its retry.
+  failures = 2;
   for (let i = 0; i < 5 && !reads; i++) {
-    t.mock.timers.tick(5);
+    t.mock.timers.tick(1000);
     await new Promise(resolve => setImmediate(resolve));
   }
-  assert.ok(reads > 0, 'the next turn runs');
+  assert.ok(reads > 0, 'the turn after the lock clears runs');
+  assert.equal(sync.status().errors, 2);
 });
