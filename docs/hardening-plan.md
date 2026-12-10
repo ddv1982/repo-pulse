@@ -21,7 +21,7 @@ This plan stops adding Activity speed. It spends the effort on correctness at th
 
 ## Phase 2: A safety net under the sync scheduler
 
-- [ ] 2.1 A seeded randomized scheduler test (`test/sync-invariants.test.ts`).
+- [x] 2.1 A seeded randomized scheduler test (`test/sync-invariants.test.ts`).
   - **Setup:** it drives `createSync` on mocked `setTimeout`, with `Date.now` and `performance.now` stubbed to the same simulated clock. It covers 1 to 5 repositories, concurrency 1 and 3, read latency up to 30 s, coded and uncoded read failures, store throws in bursts of 1 to 3 consecutive calls, multi-page snapshots, background jobs, `refresh`, `wake`, `checkOnForeground`, `forget` and re-add, and `reset` (never two at once, as `server/routes/context.ts` coalesces them). One more operation sets a random stream's `nextAt` 1 to 60 s ahead. It stands in for cadence and backoff expiry, which the long intervals below rule out, and it is what lets a free-slot bug show. `start()` runs once, before the first operation and outside a burst, as `server/runtime.ts` does at boot. Failures stop partway through the random phase, and operations continue after them. `stop()` is the last operation and may land while a reset is pending.
   - **Driver rules:** a synchronous throw from `refresh`, `forget`, `wake`, `checkOnForeground` or `stop`, and a rejection of `reset()` when its `clear` callback throws, are caught by the driver and are not violations. Any throw out of `t.mock.timers.tick()` is one, because it came from a timer callback. Turns in flight are counted as provider reads plus background jobs in flight. The driver advances to the next timer rather than in fixed steps.
   - **Seeds:** it runs a fixed list of seeds, chosen so that each mutant below fails on at least one, and records every violated invariant per seed, with the seed and the operation trace, rather than stopping at the first.
@@ -33,7 +33,7 @@ This plan stops adding Activity speed. It spends the effort on correctness at th
     - drain: let Q be the time of the last operation and failure, before `stop()`, and after any pending `reset()` resolves. The test builds `createSync` with `intervalMs` and `refsIntervalMs` longer than any drain bound, so a stream read during the drain is not due again within it. From Q, background jobs return false at once and lookups answer at once. Every stream counted in P finishes within `MAX_IDLE_POLL_MS` plus (turns in flight at Q plus P) times (largest latency plus `pollMs`). P counts:
       - the pages the fake provider still owes each stream due at Q, with a snapshot restarted after `SNAPSHOT_TTL_MS` counted from page one;
       - one more full read for a stream whose refresh generation is newer than its open window, because `completePage()` (`server/sync.ts:197`) makes it due again at once;
-      - one full read for every stream in failure backoff, because that backoff is capped at 30 minutes (`server/sync.ts:224`) and may expire during the drain;
+      - one full read for every stream in failure backoff, because that backoff is capped at 30 minutes (`server/sync.ts:224`) and may expire during the drain. Such a stream cannot start before its backoff ends, so its own deadline counts from that expiry rather than from Q;
       - six streams from page one for every enabled repository with no stored streams at Q (a re-add whose `refresh()` threw).
     - no read starts after `stop()` resolves.
 
@@ -43,7 +43,7 @@ This plan stops adding Activity speed. It spends the effort on correctness at th
   - (c) 1.2's guard in `schedule()` removed, with `pump()`'s catch handlers passing `failed = false`, fails no-uncaught-exception.
 
   If a mutant passes, fix the generator; do not weaken the invariant.
-- [ ] 2.2 Remove the `active` promise (`server/sync.ts:287`). It only ever holds the oldest entry of `activeTurns` or null. `tick()`, `stop()`, `reset()` and `status()` read `activeTurns` instead. Check: `npm test` and 2.1 pass unchanged.
+- [x] 2.2 Remove the `active` promise (`server/sync.ts:287`). It only ever holds the oldest entry of `activeTurns` or null. `tick()`, `stop()`, `reset()` and `status()` read `activeTurns` instead. Check: `npm test` and 2.1 pass unchanged.
 
 ## Phase 3: One Activity path or a proven pair
 
