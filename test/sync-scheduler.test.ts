@@ -1395,3 +1395,109 @@ test('a store error while choosing when to wake a free slot is contained', async
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(release, 'the read started and the scheduler kept running');
 });
+
+test('a store error while a reset reschedules is counted and polling resumes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const store = createStore();
+  store.saveRepo(repo);
+  let failures = 0;
+  let reads = 0;
+  const sync = createSync({
+    store: Object.assign(Object.create(store), {
+      getStreams() {
+        if (failures > 0) {
+          failures--;
+          throw new Error('database is locked');
+        }
+        return store.getStreams();
+      },
+    }),
+    now: () => BASE,
+    provider: {
+      async read() {
+        reads++;
+        return { items: [], nextCursor: null };
+      },
+    },
+  });
+  sync.refresh();
+  t.after(async () => {
+    await sync.stop();
+    store.close();
+  });
+  sync.start();
+  // The lock arrives inside clear(), so the reset's own reschedule is the first store read to meet it.
+  await sync.reset(() => {
+    for (const state of store.getStreams()) store.saveStream({ ...state, nextAt: new Date(BASE).toISOString() });
+    failures = 1;
+  });
+  assert.equal(reads, 0);
+  for (let i = 0; i < 150 && !reads; i++) {
+    t.mock.timers.tick(1000);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.ok(reads > 0, 'polling resumes after the lock clears');
+  assert.equal(sync.status().errors, 1);
+});
+
+// After a laptop sleep the wall clock has jumped forward but timers have not fired: every stream is due by the wall
+// clock while the idle timer is still armed up to MAX_IDLE_POLL_MS out.
+function afterSleep(t: import('node:test').TestContext) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let wall = BASE;
+  let mono = 1000;
+  t.mock.method(Date, 'now', () => wall);
+  t.mock.method(performance, 'now', () => mono);
+  const store = createStore();
+  store.saveRepo(repo);
+  let reads = 0;
+  const sync = createSync({
+    store,
+    provider: {
+      async read() {
+        reads++;
+        return { items: [], nextCursor: null };
+      },
+    },
+  });
+  sync.refresh();
+  for (const state of store.getStreams()) store.saveStream({ ...state, nextAt: new Date(BASE + 600000).toISOString() });
+  t.after(async () => {
+    await sync.stop();
+    store.close();
+  });
+  sync.start();
+  return {
+    sync,
+    reads: () => reads,
+    sleep: (ms: number) => {
+      wall += ms;
+    },
+    advance: async (ms: number) => {
+      wall += ms;
+      mono += ms;
+      t.mock.timers.tick(ms);
+      await new Promise(resolve => setImmediate(resolve));
+    },
+  };
+}
+
+test('a wake after a laptop sleep reads at once instead of waiting for the idle timer', async t => {
+  const { sync, reads, sleep, advance } = afterSleep(t);
+  await advance(1000);
+  assert.equal(reads(), 0, 'nothing is due before the sleep');
+  sleep(3600000);
+  sync.wake();
+  await advance(100);
+  assert.ok(reads() > 0, 'the read starts within BUSY_POLL_MS');
+});
+
+test('returning to the app after a laptop sleep reads the due streams at once', async t => {
+  const { sync, reads, sleep, advance } = afterSleep(t);
+  await advance(1000);
+  assert.equal(reads(), 0, 'nothing is due before the sleep');
+  sleep(3600000);
+  sync.checkOnForeground();
+  await advance(100);
+  assert.ok(reads() > 0, 'the read starts within BUSY_POLL_MS');
+});

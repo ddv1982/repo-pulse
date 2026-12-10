@@ -33,7 +33,6 @@ From the [post-migration plan](archive/post-migration-plan.md#when-the-code-is-n
 - `request()` in `src/api.ts` trusts the response body to match the route map; validating it before returning is still open.
 - A smaller `/api/state` response that leaves out stored stream internals.
 - New tests use narrow typed fakes instead of `stub<T>()`, which asserts a partial object as a complete one (`test/fixtures/typed.ts`).
-- `activityTitle` (`src/activity-text.ts`) renders the raw stored build `definition.name`, so a value that cannot be converted to text can break the page.
 
 ## Only if use shows it
 

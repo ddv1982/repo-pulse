@@ -160,7 +160,11 @@ export function activityTitle(event: ActivityEvent) {
     }
   }
   const run = event.data?.buildId || event.data?.id;
-  if (event.kind === 'build' && run) return event.data?.definition?.name || event.title || 'CI run';
+  if (event.kind === 'build' && run) {
+    // Stored provider data: a name that is not text, or is blank, falls back to the normalized title.
+    const name: unknown = event.data?.definition?.name;
+    return typeof name === 'string' && name.trim() ? name : event.title || 'CI run';
+  }
   return event.title || branchName(event.branch);
 }
 

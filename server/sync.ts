@@ -660,25 +660,29 @@ export function createSync({
         });
     }
     // A free slot waits for the next stream of a repository that is not reading; a running turn's end may come later.
-    if (activeTurns.size < maxConcurrent) {
-      try {
-        schedule(false);
-      } catch (error) {
-        // idleDelayMs() reads the store, and a throw here would leave the timer callback.
-        counters.errors++;
-        logUnexpected('Sync turn failed', error);
-        schedule(false, true);
-      }
+    if (activeTurns.size < maxConcurrent) schedule(false);
+  }
+  // idleDelayMs() reads the store. Its callers include timer callbacks and reset(), where a throw would end the
+  // process or leave no timer armed, so a store error counts as a failure and the next check waits pollMs.
+  function guardedIdleDelayMs() {
+    try {
+      return idleDelayMs();
+    } catch (error) {
+      counters.errors++;
+      logUnexpected('Sync turn failed', error);
+      return pollMs;
     }
   }
-  // When the armed timer fires, on the clock setTimeout uses; Infinity once it fired or was cleared.
+  // When the armed timer fires, on performance.now()'s clock; Infinity once it fired or was cleared.
   let timerDueAt = Infinity;
   function schedule(fast = false, failed = false) {
     if (halted()) return;
     // A failed turn must not reject unobserved (that would end the process) or stop polling. After a failure the
     // store may still be unreadable, so the retry waits pollMs instead of reading it for idleDelayMs().
-    const delay = fast ? Math.min(BUSY_POLL_MS, pollMs) : failed ? pollMs : idleDelayMs();
-    const dueAt = Date.now() + delay;
+    const delay = fast ? Math.min(BUSY_POLL_MS, pollMs) : failed ? pollMs : guardedIdleDelayMs();
+    // A monotonic clock: after a laptop sleep the wall clock has jumped but timers have not, and a wall-clock due
+    // time would make a wake ask for later than the idle timer already armed.
+    const dueAt = performance.now() + delay;
     // Concurrent turns each schedule as they end; a later answer never postpones a turn another one asked for sooner.
     // The turn that a reset waited for can finish after the reset has already scheduled the next one.
     if (timer && timerDueAt <= dueAt) return;
@@ -715,7 +719,8 @@ export function createSync({
       const at = now();
       if (halted() || inFlight.size || !refreshEnabled(store) || at - foregroundCheckedAt < FOREGROUND_CHECK_COOLDOWN_MS) return;
       const { due, repos } = dueStreams(true);
-      if (due.length) return;
+      // Streams already due, as after a laptop sleep, start now rather than when the idle timer fires.
+      if (due.length) return wake();
       const streams = store.getStreams().filter(state => repos.has(state.repoId));
       if (streams.some(state => at - Date.parse(state.lastAttempt ?? '') < RECENT_READ_MS)) return;
       // Advance one healthy push stream. A due read or existing backoff keeps its normal place in the queue.
