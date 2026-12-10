@@ -93,7 +93,7 @@ export function createRefreshController({
   getView: () => View;
   /** Brings the navigation state in line with each state answer as it arrives: the repository scope and the saved filter. */
   reconcile: (next: Pick<PageState, 'allRepos' | 'savedFilters' | 'savedGraphFilters'>) => void;
-  onUpdate: (event: { metadata: string; force: boolean }) => void;
+  onUpdate: (event: { force: boolean }) => void;
   onError: (error: Error, force: boolean) => void;
 }) {
   const activityData = createActivityData(request);
@@ -129,7 +129,6 @@ export function createRefreshController({
       if (!isCurrent(view)) return { type: 'superseded' };
       const next: PageState = { ...pageMetadata(readState(payload)), activity: state.activity, events: state.events };
       savedFilters = next.savedFilters;
-      const metadata = JSON.stringify(payload);
       reconcile(next);
       const reconciled = getView();
       if (viewKey(view) !== viewKey(reconciled)) more = false;
@@ -156,7 +155,7 @@ export function createRefreshController({
 
       state = next;
       loaded = true;
-      onUpdate({ metadata, force });
+      onUpdate({ force });
       return { type: 'applied' };
     } catch (failure) {
       const error = failure instanceof Error ? failure : new Error(String(failure));

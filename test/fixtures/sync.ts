@@ -8,12 +8,12 @@ import { present } from './typed.ts';
 import { repo } from './repository.ts';
 export const BASE = Date.parse('2026-11-17T10:00:00Z');
 export const DAY = 86400000;
-export function setup(provider: SyncProvider, streams: string[] = ['pushes']) {
+export function setup(provider: SyncProvider, streams: string[] = ['pushes'], { concurrency }: { concurrency?: number } = {}) {
   const store = createStore();
   store.saveRepo(repo);
   let time = BASE;
   const normalizer = createNormalizer({ store, now: () => time });
-  const sync = createSync({ store, provider, now: () => time, intervalMs: 1000, normalizer });
+  const sync = createSync({ store, provider, now: () => time, intervalMs: 1000, normalizer, ...(concurrency ? { concurrency } : {}) });
   sync.refresh();
   for (const state of store.getStreams())
     if (!streams.includes(state.stream)) store.saveStream({ ...state, nextAt: '2099-01-01T00:00:00Z' });

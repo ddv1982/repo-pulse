@@ -22,6 +22,8 @@ type QueueJob = {
   /** The error a caller sees for what `start` threw. */
   safe: (error: ExecFailure) => ExecFailure | AppError;
   key: string;
+  /** Sync and other unattended work, which leaves the reserve and one slot to reads a person is waiting for. */
+  background: boolean;
   resolve: (value: unknown) => void;
   reject: (reason: unknown) => void;
 };
@@ -168,11 +170,13 @@ const commandFailure = (error: ExecFailure) => (error?.code === 'INVALID_RESPONS
 
 /**
  * One process-wide queue for az commands (`run`) and REST reads (`read`): callers cannot bypass rate or concurrency
- * limits, and one Retry-After pause holds back both.
+ * limits, and one Retry-After pause holds back both. `background` is the same queue for unattended work: it starts
+ * only while `reserve` starts of the rolling minute and one slot are left for foreground work, which goes first.
  */
 export function createAzureCli({
   limitPerMinute = 12,
   concurrency = 2,
+  reserve = 0,
   timeoutMs = 30_000,
   executor = defaultExecutor,
   reader = noReads,
@@ -182,6 +186,7 @@ export function createAzureCli({
 }: {
   limitPerMinute?: number;
   concurrency?: number;
+  reserve?: number;
   timeoutMs?: number;
   executor?: Executor;
   reader?: Reader;
@@ -189,8 +194,19 @@ export function createAzureCli({
   setTimer?: (callback: () => void, ms: number) => NodeJS.Timeout;
   clearTimer?: (timer: NodeJS.Timeout) => void;
 } = {}) {
-  if (!Number.isInteger(limitPerMinute) || limitPerMinute < 1 || !Number.isInteger(concurrency) || concurrency < 1)
+  if (
+    !Number.isInteger(limitPerMinute) ||
+    limitPerMinute < 1 ||
+    !Number.isInteger(concurrency) ||
+    concurrency < 1 ||
+    !Number.isInteger(reserve) ||
+    reserve < 0 ||
+    reserve >= limitPerMinute
+  )
     throw new Error('Invalid CLI limits');
+  const backgroundLimit = limitPerMinute - reserve;
+  const backgroundSlots = Math.max(1, concurrency - 1);
+  let runningBackground = 0;
   const pending: QueueJob[] = [],
     inFlight: Map<string, Promise<unknown>> = new Map(),
     running: Set<AbortController> = new Set(),
@@ -201,10 +217,18 @@ export function createAzureCli({
     // Azure DevOps asks for this wait in a Retry-After header, which any response can carry.
     throttledUntil = 0,
     lastError: LastError | null = null;
-  function enqueue(key: string, start: QueueJob['start'], safe: QueueJob['safe']): Promise<unknown> {
+  function enqueue(key: string, start: QueueJob['start'], safe: QueueJob['safe'], background: boolean): Promise<unknown> {
     const existing = inFlight.get(key);
-    if (existing) return existing;
-    const promise = new Promise((resolve, reject) => pending.push({ start, safe, key, resolve, reject }));
+    if (existing) {
+      // A person now waits for a read sync queued, so it moves to the foreground lane.
+      const waiting = background ? undefined : pending.find(job => job.key === key);
+      if (waiting?.background) {
+        waiting.background = false;
+        pump();
+      }
+      return existing;
+    }
+    const promise = new Promise((resolve, reject) => pending.push({ start, safe, key, background, resolve, reject }));
     inFlight.set(key, promise);
     pump();
     return promise;
@@ -224,11 +248,19 @@ export function createAzureCli({
       return;
     }
     while (starts[0] !== undefined && starts[0] <= time - 60_000) starts.shift();
-    while (pending.length && running.size < concurrency && starts.length < limitPerMinute) {
-      // The loop condition guarantees a job.
-      const job = pending.shift() as QueueJob;
+    while (pending.length && running.size < concurrency) {
+      const foreground = pending.findIndex(job => !job.background);
+      const index =
+        foreground >= 0 && starts.length < limitPerMinute
+          ? foreground
+          : starts.length < backgroundLimit && runningBackground < backgroundSlots
+            ? pending.findIndex(job => job.background)
+            : -1;
+      if (index < 0) break;
+      const [job] = pending.splice(index, 1) as [QueueJob];
       const controller = new AbortController();
       running.add(controller);
+      if (job.background) runningBackground++;
       starts.push(now());
       totalStarts++;
       Promise.resolve()
@@ -248,28 +280,38 @@ export function createAzureCli({
         })
         .finally(() => {
           running.delete(controller);
+          if (job.background) runningBackground--;
           inFlight.delete(job.key);
           pump();
         });
     }
-    // limitPerMinute is at least 1, so a full minute has an oldest start.
-    const [oldest] = starts;
-    if (pending.length && oldest !== undefined && starts.length >= limitPerMinute && running.size < concurrency) {
-      timer = setTimer(pump, Math.max(1, oldest + 60_000 - now()));
+    // Waiting work starts once enough of this minute's starts roll off: all but `limit` of them for foreground work,
+    // all but `limit - reserve` when only background work waits. Each threshold is at least 1.
+    const threshold = pending.some(job => !job.background) ? limitPerMinute : backgroundLimit;
+    const freedBy = starts[starts.length - threshold];
+    if (pending.length && freedBy !== undefined && running.size < concurrency) {
+      timer = setTimer(pump, Math.max(1, freedBy + 60_000 - now()));
     }
   }
+  function run(args: string[], background: boolean) {
+    if (closed) return Promise.reject(cliError('CLOSED', 'Azure CLI queue is closed.'));
+    if (!allowed(args)) return Promise.reject(cliError('READ_ONLY', 'This Azure CLI operation is not allowed.'));
+    const command = [...args];
+    return enqueue(JSON.stringify(command), options => executor(command, options), commandFailure, background);
+  }
+  function read(request: AzureRead, background: boolean) {
+    if (closed) return Promise.reject(cliError('CLOSED', 'Azure CLI queue is closed.'));
+    if (!isAllowedRead(request)) return Promise.reject(cliError('READ_ONLY', 'This Azure CLI operation is not allowed.'));
+    return enqueue(JSON.stringify(['read', request]), options => reader(request, options), readFailure, background);
+  }
   return {
-    run(args: string[]) {
-      if (closed) return Promise.reject(cliError('CLOSED', 'Azure CLI queue is closed.'));
-      if (!allowed(args)) return Promise.reject(cliError('READ_ONLY', 'This Azure CLI operation is not allowed.'));
-      const command = [...args];
-      return enqueue(JSON.stringify(command), options => executor(command, options), commandFailure);
-    },
+    run: (args: string[]) => run(args, false),
     /** One Azure DevOps REST read, through the same queue as az commands. */
-    read(request: AzureRead) {
-      if (closed) return Promise.reject(cliError('CLOSED', 'Azure CLI queue is closed.'));
-      if (!isAllowedRead(request)) return Promise.reject(cliError('READ_ONLY', 'This Azure CLI operation is not allowed.'));
-      return enqueue(JSON.stringify(['read', request]), options => reader(request, options), readFailure);
+    read: (request: AzureRead) => read(request, false),
+    /** The same queue for unattended work: sync, history import and background checks. */
+    background: {
+      run: (args: string[]) => run(args, true),
+      read: (request: AzureRead) => read(request, true),
     },
     diagnostics(): import('../src/contract.ts').CliDiagnostics {
       const recent = starts.filter(time => time > now() - 60_000);

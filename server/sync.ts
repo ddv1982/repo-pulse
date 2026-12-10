@@ -264,7 +264,7 @@ export function createSync({
   refsIntervalMs = 600000,
   pollMs = 1000,
   overlapMs = 120000,
-  concurrency = 1,
+  concurrency = 3,
   background = {},
   normalizer = createNormalizer({ store, now }),
 }: {
@@ -385,20 +385,16 @@ export function createSync({
     );
     // Streams of one repository write the same entities, so they read one at a time; other repositories run alongside.
     const busyRepos = new Set([...inFlight.values()].map(entry => entry.repoId));
-    const due = store
+    const ready = store
       .getStreams()
-      .filter(
-        state =>
-          repos.has(state.repoId) &&
-          !busyRepos.has(state.repoId) &&
-          (automatic || state.manual) &&
-          Date.parse(String(state.nextAt || 0)) <= now(),
-      );
+      .filter(state => repos.has(state.repoId) && (automatic || state.manual) && Date.parse(String(state.nextAt || 0)) <= now());
     if (!(now() - Date.parse(lastTurn.live ?? '') < SNAPSHOT_TTL_MS)) continuingSnapshots.clear();
+    // A snapshot waiting only because its repository is busy still continues.
     if (continuingSnapshots.size) {
-      const dueKeys = new Set(due.map(state => `${state.repoId}:${state.stream}`));
+      const dueKeys = new Set(ready.map(state => `${state.repoId}:${state.stream}`));
       for (const key of continuingSnapshots.keys()) if (!dueKeys.has(key)) continuingSnapshots.delete(key);
     }
+    const due = ready.filter(state => !busyRepos.has(state.repoId));
     due.sort((a, b) => (Date.parse(String(a.lastAttempt || 0)) || 0) - (Date.parse(String(b.lastAttempt || 0)) || 0));
     return { due, repos };
   }
@@ -547,10 +543,8 @@ export function createSync({
     ensureStreams();
     const automatic = refreshEnabled(store);
     let { due, repos } = dueStreams(automatic);
-    if (!due.length) {
-      await runBackground(automatic);
-      return;
-    }
+    // Pending background work asks for a quick next turn; idleDelayMs() only sees live streams.
+    if (!due.length) return runBackground(automatic);
     if (liveTurns >= LIVE_TURNS) {
       if (await runBackground(automatic)) return true;
       if (halted()) return;
@@ -565,7 +559,8 @@ export function createSync({
     // Only a successful partial read puts the snapshot back in the queue.
     continuingSnapshots.delete(key);
     const working = startPage(state, now(), overlapMs, continuing);
-    inFlight.set(key, { repoId: state.repoId, stream: state.stream });
+    const reservation = { repoId: state.repoId, stream: state.stream };
+    inFlight.set(key, reservation);
     const watch = watchOf(repo.id);
     try {
       const read = await readPage(repo, working, watch);
@@ -584,7 +579,8 @@ export function createSync({
       if ((requested.get(key)?.generation ?? 0) <= working.windowGeneration) requested.delete(key);
       counters.errors++;
     } finally {
-      inFlight.delete(key);
+      // forget() may have handed this key to a newer read of a re-added repository; that reservation stays.
+      if (inFlight.get(key) === reservation) inFlight.delete(key);
     }
   }
   function idleDelayMs() {
@@ -622,12 +618,9 @@ export function createSync({
       .filter(delay => delay > 60000);
     return { overdueStreams: delays.length, maxDelayMs: delays.length ? Math.max(...delays) : 0 };
   }
+  /** One turn now, or the one already running; tests drive the scheduler through this. */
   function tick() {
-    if (active) return active;
-    active = runPage().finally(() => {
-      active = null;
-    });
-    return active;
+    return active ?? launchTurn();
   }
   function launchTurn() {
     const turn = runPage().finally(() => {
@@ -640,38 +633,49 @@ export function createSync({
   }
   function pump() {
     if (halted()) return;
-    if (maxConcurrent === 1) {
-      tick()
-        .then(more => schedule(Boolean(more)))
-        .catch((error: unknown) => {
-          counters.errors++;
-          logUnexpected('Sync turn failed', error);
-          schedule();
-        });
+    if (activeTurns.size >= maxConcurrent) return;
+    let slots: number;
+    try {
+      ensureStreams();
+      const { due } = dueStreams(refreshEnabled(store));
+      // Only one stream per repository reads at a time, so a turn per due repository, not per due stream.
+      const ready = new Set(due.map(state => state.repoId)).size;
+      slots = ready ? Math.min(maxConcurrent - activeTurns.size, ready) : activeTurns.size === 0 ? 1 : 0;
+    } catch (error) {
+      // This runs in a timer callback, where a throw would end the process; a store error is a failed turn.
+      counters.errors++;
+      logUnexpected('Sync turn failed', error);
+      schedule(false, true);
       return;
     }
-    if (activeTurns.size >= maxConcurrent) return;
-    ensureStreams();
-    const { due } = dueStreams(refreshEnabled(store));
-    const slots = due.length ? Math.min(maxConcurrent - activeTurns.size, due.length) : activeTurns.size === 0 ? 1 : 0;
     for (let i = 0; i < slots; i++) {
       launchTurn()
         .then(more => schedule(Boolean(more)))
         .catch((error: unknown) => {
           counters.errors++;
           logUnexpected('Sync turn failed', error);
-          schedule();
+          schedule(false, true);
         });
     }
     if (!slots && !activeTurns.size) schedule(false);
   }
-  function schedule(fast = false) {
+  // When the armed timer fires, on the clock setTimeout uses; Infinity once it fired or was cleared.
+  let timerDueAt = Infinity;
+  function schedule(fast = false, failed = false) {
     if (halted()) return;
+    // A failed turn must not reject unobserved (that would end the process) or stop polling. After a failure the
+    // store may still be unreadable, so the retry waits pollMs instead of reading it for idleDelayMs().
+    const delay = fast ? Math.min(BUSY_POLL_MS, pollMs) : failed || activeTurns.size ? pollMs : idleDelayMs();
+    const dueAt = Date.now() + delay;
+    // Concurrent turns each schedule as they end; a later answer never postpones a turn another one asked for sooner.
     // The turn that a reset waited for can finish after the reset has already scheduled the next one.
+    if (timer && timerDueAt <= dueAt) return;
     clearTimeout(timer);
-    // A failed turn must not reject unobserved (that would end the process) or stop polling.
-    const delay = fast ? Math.min(BUSY_POLL_MS, pollMs) : activeTurns.size ? pollMs : idleDelayMs();
-    timer = setTimeout(pump, delay);
+    timerDueAt = dueAt;
+    timer = setTimeout(() => {
+      timerDueAt = Infinity;
+      pump();
+    }, delay);
     timer.unref?.();
   }
   function wake() {
@@ -690,6 +694,7 @@ export function createSync({
       continuingSnapshots.clear();
       clearTimeout(timer);
       timer = undefined;
+      timerDueAt = Infinity;
       return activeTurns.size ? Promise.allSettled(activeTurns).then(() => undefined) : active;
     },
     tick,
@@ -718,6 +723,7 @@ export function createSync({
       resetting = true;
       clearTimeout(timer);
       timer = undefined;
+      timerDueAt = Infinity;
       // A page in flight sees `resetting` and drops its result instead of writing it after `clear`.
       if (activeTurns.size) await Promise.allSettled(activeTurns);
       else await active?.catch(() => {});

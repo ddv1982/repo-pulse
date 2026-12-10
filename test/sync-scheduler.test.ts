@@ -553,41 +553,43 @@ test('repositories added during the refresh cooldown still get their initial imp
   store.close();
 });
 
-test('the scheduler drains due live work quickly, then returns to the idle interval', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const reads: string[] = [];
-  const { store, sync } = setup(
-    {
-      async read(_repo, stream) {
-        reads.push(stream);
-        return { items: [], nextCursor: null };
+for (const concurrency of [1, 3])
+  test(`the scheduler drains due live work quickly, then returns to the idle interval (concurrency ${concurrency})`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const reads: string[] = [];
+    const { store, sync } = setup(
+      {
+        async read(_repo, stream) {
+          reads.push(stream);
+          return { items: [], nextCursor: null };
+        },
       },
-    },
-    ['pushes', 'refs'],
-  );
-  t.after(async () => {
-    await sync.stop();
-    store.close();
+      ['pushes', 'refs'],
+      { concurrency },
+    );
+    t.after(async () => {
+      await sync.stop();
+      store.close();
+    });
+    async function advanceTimer(ms: number) {
+      t.mock.timers.tick(ms);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+
+    sync.start();
+    await advanceTimer(1000);
+    assert.deepEqual(reads, ['pushes']);
+    await advanceTimer(100);
+    assert.deepEqual(reads, ['pushes', 'refs']);
+
+    sync.refresh([repo.id]);
+    const state = pushesState(store);
+    store.saveStream({ ...state, nextAt: new Date(BASE).toISOString() });
+    await advanceTimer(100);
+    assert.deepEqual(reads, ['pushes', 'refs'], 'the scheduler stayed idle between checks');
+    await advanceTimer(900);
+    assert.deepEqual(reads, ['pushes', 'refs', 'pushes']);
   });
-  async function advanceTimer(ms: number) {
-    t.mock.timers.tick(ms);
-    await new Promise(resolve => setImmediate(resolve));
-  }
-
-  sync.start();
-  await advanceTimer(1000);
-  assert.deepEqual(reads, ['pushes']);
-  await advanceTimer(100);
-  assert.deepEqual(reads, ['pushes', 'refs']);
-
-  sync.refresh([repo.id]);
-  const state = pushesState(store);
-  store.saveStream({ ...state, nextAt: new Date(BASE).toISOString() });
-  await advanceTimer(100);
-  assert.deepEqual(reads, ['pushes', 'refs'], 'the scheduler stayed idle between checks');
-  await advanceTimer(900);
-  assert.deepEqual(reads, ['pushes', 'refs', 'pushes']);
-});
 
 test('a failing scheduled tick is contained and polling continues', async () => {
   const store = createStore();
@@ -1096,4 +1098,204 @@ test('concurrent turns read different repositories together but one stream at a 
   assert.equal(maxPerRepo, 1, 'two streams of one repository never read at once');
   assert.equal(maxTotal, 2, 'the two repositories read alongside each other');
   store.close();
+});
+
+test('a read left over from a removed repository does not free its replacement to read two streams at once', async () => {
+  const store = createStore();
+  store.saveRepo(repo);
+  const held: { stream: string; replacement: boolean; release: () => void }[] = [];
+  let replaced = false;
+  let open = 0;
+  let maxOpen = 0;
+  const sync = createSync({
+    store,
+    pollMs: 5,
+    concurrency: 3,
+    provider: {
+      async read(_target, stream) {
+        const replacement = replaced;
+        if (replacement) maxOpen = Math.max(maxOpen, ++open);
+        await new Promise<void>(release => held.push({ stream, replacement, release }));
+        if (replacement) open--;
+        return { items: [], nextCursor: null };
+      },
+    },
+  });
+  const until = async (done: () => boolean) => {
+    while (!done()) await new Promise(resolve => setTimeout(resolve, 5));
+  };
+  sync.refresh();
+  sync.start();
+  await until(() => held.length === 1);
+  store.removeRepo(repo.id);
+  sync.forget(repo.id);
+  replaced = true;
+  store.saveRepo(repo);
+  sync.refresh();
+  await until(() => held.some(entry => entry.replacement));
+  // The obsolete read finishes while the replacement's first read is still open.
+  present(held.find(entry => !entry.replacement)).release();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(maxOpen, 1, 'the replacement still reads one stream at a time');
+  const stopped = sync.stop();
+  for (const entry of held) entry.release();
+  await stopped;
+  store.close();
+});
+
+test("a turn that ends with nothing left does not delay another repository's quick follow-up", async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const reads: string[] = [];
+  const { store, sync } = setup(
+    {
+      async read(target, stream) {
+        reads.push(`${target.azureId}:${stream}`);
+        return { items: [], nextCursor: null };
+      },
+    },
+    ['pushes', 'refs'],
+    { concurrency: 3 },
+  );
+  // A second repository with only one due stream.
+  store.saveRepo({ ...repo, id: 'two', name: 'Two', azureId: 'b', webUrl: 'https://dev.azure.com/org/P/_git/Two' });
+  sync.refresh();
+  for (const state of store.getStreams())
+    if (state.repoId === 'two' && state.stream !== 'pushes') store.saveStream({ ...state, nextAt: '2099-01-01T00:00:00Z' });
+  t.after(async () => {
+    await sync.stop();
+    store.close();
+  });
+  async function advanceTimer(ms: number) {
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  sync.start();
+  await advanceTimer(1000);
+  assert.deepEqual(reads.sort(), ['a:pushes', 'b:pushes']);
+  await advanceTimer(100);
+  assert.ok(reads.includes('a:refs'), "the first repository's second stream follows within the quick interval");
+});
+
+test('a refs snapshot keeps its continuation while another stream of the repository reads', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const store = createStore();
+  store.saveRepo(repo);
+  store.saveRepo({ ...repo, id: 'two', azureId: 'b' });
+  let time = BASE;
+  let releasePushes: (() => void) | undefined;
+  const refsCursors: unknown[] = [];
+  const sync = createSync({
+    store,
+    concurrency: 3,
+    now: () => time,
+    pollMs: 5,
+    provider: {
+      async read(target, stream, options) {
+        if (target.azureId === repo.azureId && stream === 'refs') {
+          refsCursors.push(options?.cursor ?? null);
+          return { items: [], nextCursor: refsCursors.length === 1 ? { token: 'page2', allRefs: true } : null };
+        }
+        if (target.azureId === repo.azureId && stream === 'pushes') await new Promise<void>(resolve => (releasePushes = resolve));
+        return { items: [], nextCursor: null };
+      },
+    },
+  });
+  sync.refresh();
+  const due: Record<string, number> = { 'one:refs': BASE, 'one:pushes': BASE + 1000 };
+  for (const state of store.getStreams())
+    store.saveStream({ ...state, nextAt: new Date(due[`${state.repoId}:${state.stream}`] ?? Date.parse('2099-01-01')).toISOString() });
+  const step = async () => {
+    t.mock.timers.tick(5);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  sync.start();
+  // Page one of the refs snapshot.
+  await step();
+  // The repository's pushes read starts and stays open.
+  time = BASE + 1000;
+  await step();
+  assert.ok(releasePushes);
+  // A refresh of the other repository wakes the scheduler while the first repository is busy.
+  time = BASE + 60000;
+  assert.deepEqual(sync.refresh(['two']), { scheduled: true });
+  for (let i = 0; i < 10; i++) await step();
+  // Past the snapshot age limit, the pushes read ends and the refs snapshot is next.
+  time = BASE + 121000;
+  present(releasePushes)();
+  await new Promise(resolve => setImmediate(resolve));
+  await step();
+  assert.deepEqual(refsCursors, [null, { token: 'page2', allRefs: true }], 'page two continues the snapshot');
+  await sync.stop();
+  store.close();
+});
+
+test('background pages follow each other quickly while no live stream is due', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const store = createStore();
+  store.saveRepo(repo);
+  let pages = 0;
+  const sync = createSync({
+    store,
+    concurrency: 3,
+    pollMs: 2000,
+    now: () => BASE,
+    provider: { read: async () => ({ items: [], nextCursor: null }) },
+    // Five pages of history import, each answering that more work is waiting.
+    background: { history: () => ++pages < 5 },
+  });
+  sync.refresh();
+  for (const state of store.getStreams()) store.saveStream({ ...state, nextAt: '2099-01-01T00:00:00Z' });
+  t.after(async () => {
+    await sync.stop();
+    store.close();
+  });
+  async function advanceTimer(ms: number) {
+    t.mock.timers.tick(ms);
+    for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  }
+  sync.start();
+  while (!pages) await advanceTimer(1000);
+  await advanceTimer(100);
+  assert.equal(pages, 2, 'the next page follows within the busy interval');
+});
+
+test('a store error while choosing concurrent turns is counted and polling continues', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const store = createStore();
+  store.saveRepo(repo);
+  let failures = 0;
+  let reads = 0;
+  const sync = createSync({
+    store: Object.assign(Object.create(store), {
+      getStreams() {
+        if (failures > 0) {
+          failures--;
+          throw new Error('database is locked');
+        }
+        return store.getStreams();
+      },
+    }),
+    concurrency: 3,
+    now: () => BASE,
+    provider: {
+      async read() {
+        reads++;
+        return { items: [], nextCursor: null };
+      },
+    },
+  });
+  sync.refresh();
+  t.after(async () => {
+    await sync.stop();
+    store.close();
+  });
+  sync.start();
+  // The lock lasts through the first turn and its retry.
+  failures = 2;
+  for (let i = 0; i < 5 && !reads; i++) {
+    t.mock.timers.tick(1000);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.ok(reads > 0, 'the turn after the lock clears runs');
+  assert.equal(sync.status().errors, 2);
 });

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { activityHighlights, attachHighlights } from './activity-highlights.ts';
-import { createHighlightIndex } from './activity-materialized.ts';
+import { createHighlightIndex, grouped } from './activity-materialized.ts';
 import { matchesPeople } from './activity-people.ts';
 import { PEOPLE_LIMIT_MESSAGE, foldSearchText, mayMatchNames, nameTerms, parseSearchTerms, peopleNames } from '../src/search-terms.ts';
 import { projectActivity } from '../src/activity.ts';
@@ -59,21 +59,6 @@ function filterOptions(rows: FilterRow[]) {
     ...[...evidence].sort(),
   ];
 }
-
-// Most groups have one event. Only look up a representative when several match the scope.
-const grouped = (selection: string) => `
-  SELECT group_stats.*, member.kind, member.status_id AS status, member.evidence_id AS evidence
-  FROM (
-    SELECT group_key AS key, MAX(time) AS time, MAX(observed) AS observed, SUM(unseen) AS unseen,
-      MAX(time)>MAX(CASE WHEN host_id IS NULL THEN time END) AS ci_latest,
-      SUM(CASE WHEN host_id IS NULL THEN unseen ELSE 0 END) AS primary_unseen,
-      CASE WHEN MAX(host_id) IS NOT NULL THEN MAX(host_id) WHEN COUNT(*) = 1 THEN MAX(event_id) ELSE (
-        SELECT candidate.event_id FROM ${selection} candidate WHERE candidate.group_key = source.group_key
-        ORDER BY CASE WHEN candidate.kind='branch-deleted' AND candidate.group_key LIKE '["branch",%' THEN 0 ELSE 1 END,
-          candidate.observed DESC, candidate.time DESC, candidate.event_id DESC LIMIT 1
-      ) END AS representative
-    FROM ${selection} source GROUP BY group_key
-  ) group_stats JOIN activity_members member ON member.event_id=group_stats.representative`;
 
 export type ActivityFilter = ReturnType<typeof parseActivityFilter>;
 const ciFolds = (highlights: ReturnType<typeof activityHighlights>) =>
